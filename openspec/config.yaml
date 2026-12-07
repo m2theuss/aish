@@ -1,0 +1,12 @@
+schema: spec-driven
+
+context: |
+  Projeto: aish — cliente SSH desktop ultra-leve com integração inline a agentes de IA locais via CLI.
+  Stack obrigatória: Go 1.25.1 (CGO_ENABLED=0), UI GPU nativa em gioui.org (Gio), máquina de estados VT100/ANSI em Go puro (github.com/charmbracelet/x/vt), SSH/SFTP em Go puro (golang.org/x/crypto/ssh + github.com/pkg/sftp), PTY local nativo (github.com/aymanbagabas/go-pty: ConPTY no Windows 10/11 e /dev/ptmx no Linux) e MCP via SDK oficial (github.com/modelcontextprotocol/go-sdk/mcp).
+  Restrições não-negociáveis:
+  - Zero-Footprint Remoto: nunca instalar agentes, scripts, daemons ou binários nos servidores remotos; operar 100% sobre SSH e SFTP padrão.
+  - Agnosticismo de IA e Contexto por Workspace Efêmero: cada aba cria um workspace temporário exclusivo (removido ao fechar a aba) com CLAUDE.md, GEMINI.md e AGENTS.md atualizados antes de cada `@` (servidor, $PWD remoto, modo RO/RW, ~60 linhas visíveis recentes, log MCP da aba e instrução rígida para nunca operar no filesystem local), conectado via ponte MCP efêmera em memória (127.0.0.1 + Bearer token).
+  - Performance e Pegada: binário < 25 MB, RAM em repouso < 80 MB, sem navegador/WebView embutido, terminal a 60 FPS no Windows 10/11 e Linux.
+  - Segurança: abertura direta sem tela de login/PIN; catálogo local de metadados (servers.json) sem segredos; senhas, chaves privadas e passphrases armazenados exclusivamente no cofre nativo do SO (Win32 Credential Manager / Linux Secret Service); verificação TOFU de host keys (known_hosts); suporte preparado para `sudo -S` em memória apenas mediante aprovação explícita no modo Escrita.
+  - Modo Somente Leitura padrão na ponte de IA: SFTP apenas leitura + allowlist estritamente diagnóstica sem confirmação (journalctl, systemctl status, ps, df, free, uptime, ss, netstat, docker ps, docker logs, tail, head, cat, ls, stat); qualquer outro exec exige confirmação 1-clique na UI; escrita SFTP bloqueada até toggle explícito na aba.
+  - Idioma padrão dos artefatos de especificação e planejamento: Português (Brasil).

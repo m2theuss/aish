@@ -1,0 +1,28 @@
+# Compiled binaries and Windows resource objects
+aish
+aish.exe
+*.exe
+*.dll
+*.so
+*.dylib
+*.syso
+
+# Build and cache directories
+bin/
+dist/
+tmp/
+
+# Local config, secrets, and runtime artifacts
+*.env
+*.pem
+*.key
+known_hosts
+servers.json
+agents.json
+mcp_config.json
+
+# OS and IDE files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
