@@ -36,4 +36,4 @@ CGO_ENABLED=0 go test -count=1 ./...
 
 ## Status
 
-Em desenvolvimento (`v0.1.0`). Ainda não há arquivo de licença no repositório.
+Em desenvolvimento (`v0.1.0`). Este projeto usa a licença MIT, veja o arquivo [LICENSE](LICENSE).

@@ -87,4 +87,4 @@ Every tab starts in **Read mode** mode by default:
 
 ## Status & License
 
-Active development (`v0.1.0`). No license file has been added to the repository yet.
+Active development (`v0.1.0`). This project is licensed under the MIT License, see the [LICENSE](LICENSE) file.
