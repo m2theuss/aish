@@ -50,6 +50,19 @@ func GetInt(dir, key string) (int, bool) {
 	return n, true
 }
 
+// GetString returns key as a JSON string, or false when missing or not a string.
+func GetString(dir, key string) (string, bool) {
+	raw, ok := Get(dir, key)
+	if !ok {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
 // Set stores value under key, keeping the other keys. The file is replaced atomically with owner only
 // permissions. A file that is not valid JSON is replaced by one that holds only this key.
 func Set(dir, key string, value any) error {

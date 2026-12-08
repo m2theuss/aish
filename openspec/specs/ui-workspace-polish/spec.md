@@ -25,7 +25,7 @@ O nome do servidor SHALL aparecer centralizado verticalmente ao lado do ícone d
 - **THEN** o texto é truncado com reticências e permanece alinhado ao ícone
 
 ### Requirement: Terminal zoom with shortcuts and visible hint
-O sistema SHALL permitir aumentar, diminuir e restaurar o zoom do terminal por atalho de teclado (Ctrl +, Ctrl -, Ctrl 0) e roda do mouse com Ctrl, mostrando apenas o nível atual (por exemplo `160%`) na barra superior, sem texto de atalhos e em qualquer largura de janela. Clicar no nível SHALL abrir um pequeno menu com os botões menos e mais e uma opção para voltar a 100%, que fecha ao clicar fora. O zoom SHALL escalar a interface inteira (abas, barra lateral, diálogos e terminal) de forma única para atalhos, roda e menu, SHALL ser limitado a uma faixa mínima e máxima que preserve o layout (60% a 250%), e o terminal SHALL recalcular colunas/linhas e notificar o PTY remoto.
+O sistema SHALL permitir aumentar, diminuir e restaurar o zoom (60% a 250%) por teclado (`Ctrl +`, `Ctrl -`, `Ctrl 0`), roda do mouse com `Ctrl` e pelo menu na barra superior, escalando toda a interface e exibindo apenas o percentual atual na barra superior em qualquer largura de janela.
 
 #### Scenario: Limite máximo
 - **WHEN** o usuário aciona o zoom acima do limite máximo
@@ -50,6 +50,13 @@ O sistema SHALL permitir aumentar, diminuir e restaurar o zoom do terminal por a
 #### Scenario: Atalhos continuam
 - **WHEN** o usuário usa Ctrl +, Ctrl -, Ctrl 0 ou Ctrl com a roda
 - **THEN** o zoom muda como antes e o nível na barra acompanha
+
+### Requirement: Top-bar zoom menu and terminal grid recalculation
+Clicar no indicador percentual de zoom na barra superior SHALL abrir um menu compacto com controles de diminuir, aumentar e restaurar `100%` (fechando ao clicar fora), e qualquer alteração de zoom SHALL recalcular colunas e linhas do terminal notificando o PTY ativo.
+
+#### Scenario: Menu altera zoom e notifica PTY
+- **WHEN** o usuário ajusta o zoom pelo menu da barra superior
+- **THEN** a interface inteira acompanha a nova escala e o PTY recebe as novas dimensões de grade
 
 ### Requirement: Read and edit mode labels
 O indicador de modo da aba SHALL usar os rótulos "Modo leitura" e "Modo edição" (traduzidos por idioma), sem o símbolo `°` ou outros marcadores, com cores distintas para cada modo. Modo leitura continua sendo o padrão.

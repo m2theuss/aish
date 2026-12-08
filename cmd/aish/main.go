@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime"
 	"time"
 
 	"github.com/matheusmota/aish/internal/config"
 	"github.com/matheusmota/aish/internal/mcpbridge"
+	"github.com/matheusmota/aish/internal/shellenv"
 	"github.com/matheusmota/aish/internal/ui"
 	"github.com/matheusmota/aish/internal/vault"
 )
@@ -77,12 +79,22 @@ func run(configDir string, smokeExit time.Duration) error {
 	if err != nil {
 		return fmt.Errorf("open server catalog: %w", err)
 	}
-	profiles := config.DefaultProfileRegistry()
-	if loaded, err := config.LoadProfiles(paths.ProfilesPath()); err == nil && loaded != nil {
-		profiles = loaded
+	profiles := initProfiles(paths)
+
+	if runtime.GOOS == "linux" && smokeExit == 0 {
+		go ensureDesktopInstalled()
 	}
 
 	app := ui.NewApp(paths, catalog, profiles, vault.NewSystemVault())
 	ui.RunMainLoop(app, smokeExit)
 	return nil
+}
+
+func initProfiles(paths config.AppPaths) *config.ProfileRegistry {
+	profiles, err := config.EnsureProfiles(paths.ProfilesPath())
+	if err != nil || profiles == nil {
+		profiles = config.DefaultProfileRegistry()
+	}
+	shellenv.Default.SetExtraDirs(profiles.ExtraPaths)
+	return profiles
 }

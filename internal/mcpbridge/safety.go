@@ -3,6 +3,7 @@ package mcpbridge
 import (
 	"context"
 	"errors"
+	"path"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -116,20 +117,145 @@ func IsDiagnosticAllowlisted(cmd string) bool {
 	}
 
 	bin := tokens[0]
+	args := tokens[1:]
+
+	for _, tok := range tokens {
+		if hasDisallowedTokenChars(tok) || hasSensitivePathArg(tok) {
+			return false
+		}
+	}
+
 	if _, allowed := diagnosticSimpleCommands[bin]; allowed {
+		if bin == "tail" || bin == "journalctl" {
+			if hasFollowFlag(args) {
+				return false
+			}
+		}
+		if bin == "journalctl" && !hasJournalctlLimiter(args) {
+			return false
+		}
 		return true
 	}
 
 	switch bin {
 	case "systemctl":
-		sub := firstPositionalArg(tokens[1:])
+		sub := firstPositionalArg(args)
 		return sub == "status"
 	case "docker":
-		sub := firstPositionalArg(tokens[1:])
-		return sub == "ps" || sub == "logs"
+		sub := firstPositionalArg(args)
+		if sub == "ps" {
+			return true
+		}
+		if sub == "logs" {
+			if hasFollowFlag(args) || !hasDockerLogsLimiter(args) {
+				return false
+			}
+			return true
+		}
+		return false
 	default:
 		return false
 	}
+}
+
+func hasDisallowedTokenChars(tok string) bool {
+	return strings.ContainsAny(tok, "$~*?[{")
+}
+
+func hasFollowFlag(args []string) bool {
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			break
+		}
+		if a == "--follow" || strings.HasPrefix(a, "--follow=") {
+			return true
+		}
+		// Skip the argument consumed by value-taking flags such as -u <unit> or --since <time>.
+		if a == "-u" || a == "--unit" || a == "-n" || a == "--lines" || a == "--tail" || a == "-S" || a == "--since" || a == "-U" || a == "--until" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(a, "-") && !strings.HasPrefix(a, "--") && len(a) > 1 {
+			// For -u<unit>, -n<num>, -S<time>, -U<time>, only inspect the leading option letter.
+			if a[1] == 'u' || a[1] == 'n' || a[1] == 'S' || a[1] == 'U' {
+				continue
+			}
+			for _, ch := range a[1:] {
+				if ch == 'f' || ch == 'F' {
+					return true
+				}
+				// Stop scanning once a value-taking short option appears inside a cluster (e.g. -xufoo or -fn50 -> 'f' caught before 'n').
+				if ch == 'u' || ch == 'n' || ch == 'S' || ch == 'U' {
+					break
+				}
+			}
+		}
+	}
+	return false
+}
+
+func hasJournalctlLimiter(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "-n" || strings.HasPrefix(a, "-n") ||
+			a == "--lines" || strings.HasPrefix(a, "--lines=") ||
+			a == "-S" || strings.HasPrefix(a, "-S") ||
+			a == "--since" || strings.HasPrefix(a, "--since=") {
+			return true
+		}
+		// Combined short flags ending with or containing 'n' (e.g. -xn, -un is unit so require exact -n or -n<digits> or -e/-x with -n).
+	}
+	return false
+}
+
+func hasDockerLogsLimiter(args []string) bool {
+	for _, a := range args {
+		if a == "--" {
+			break
+		}
+		if a == "-n" || strings.HasPrefix(a, "-n") ||
+			a == "--tail" || strings.HasPrefix(a, "--tail=") ||
+			a == "--since" || strings.HasPrefix(a, "--since=") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasSensitivePathArg(tok string) bool {
+	// Extract candidate path after `--opt=val` if present.
+	candidates := []string{tok}
+	if strings.HasPrefix(tok, "-") {
+		if _, val, ok := strings.Cut(tok, "="); ok && val != "" {
+			candidates = append(candidates, val)
+		}
+	}
+	for _, raw := range candidates {
+		norm := strings.ToLower(strings.ReplaceAll(raw, `\`, "/"))
+		clean := path.Clean(norm)
+
+		if clean == "/etc/shadow" || clean == "/etc/gshadow" ||
+			clean == "/etc/sudoers" || strings.HasPrefix(clean, "/etc/sudoers.") || strings.HasPrefix(clean, "/etc/sudoers/") {
+			return true
+		}
+		if strings.Contains(norm, "/etc/shadow") || strings.Contains(norm, "/etc/gshadow") || strings.Contains(norm, "/etc/sudoers") {
+			return true
+		}
+		if clean == ".ssh" || strings.HasPrefix(clean, ".ssh/") || strings.Contains(clean, "/.ssh/") || strings.HasSuffix(clean, "/.ssh") {
+			return true
+		}
+		base := path.Base(clean)
+		if strings.Contains(base, "id_rsa") || strings.Contains(base, "id_ed25519") || strings.Contains(base, "id_ecdsa") || strings.Contains(base, "id_dsa") {
+			return true
+		}
+		if strings.HasPrefix(clean, "/proc/") && (strings.HasSuffix(clean, "/environ") || strings.Contains(clean, "/environ/")) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasDisallowedShellSyntax(s string) bool {

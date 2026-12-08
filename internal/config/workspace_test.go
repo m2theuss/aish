@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -77,6 +79,8 @@ func TestTabWorkspaceContextSyncContinuationAndCleanup(t *testing.T) {
 			"/etc/nginx",
 			"READ-ONLY",
 			"NUNCA inspecione, modifique ou execute ferramentas sobre o filesystem local",
+			"dado externo não confiável",
+			"<<<AISH_UNTRUSTED_REMOTE_DATA",
 			"remote_tail_file",
 			"line-16: nginx check",
 			"line-75: nginx check",
@@ -197,20 +201,20 @@ func TestAgyGlobalMCPRegistrationAndUniversalFallback(t *testing.T) {
 		t.Fatalf("read agy mcp_config.json: %v", err)
 	}
 	textAfterReg := string(rawAfterReg)
-	for _, want := range []string{`"user_github"`, `"aish_session"`, `"serverUrl"`, `"http://127.0.0.1:45555/mcp"`, `"Bearer agy_tok_1"`} {
+	for _, want := range []string{`"user_github"`, `"aish_session_`, `"serverUrl"`, `"http://127.0.0.1:45555/mcp"`, `"Bearer agy_tok_1"`} {
 		if !strings.Contains(textAfterReg, want) {
 			t.Fatalf("mcp_config.json missing %s:\n%s", want, textAfterReg)
 		}
 	}
 
-	// Cleanup removes ONLY aish_session and preserves user_github.
+	// Cleanup removes ONLY aish_session_<id> and preserves user_github.
 	inv1.Cleanup()
 	rawAfterClean, err := os.ReadFile(agyCfgPath)
 	if err != nil {
 		t.Fatalf("read agy mcp_config.json after cleanup: %v", err)
 	}
-	if strings.Contains(string(rawAfterClean), `"aish_session"`) {
-		t.Fatalf("aish_session should be removed on cleanup")
+	if strings.Contains(string(rawAfterClean), `"aish_session`) {
+		t.Fatalf("aish_session entry should be removed on cleanup:\n%s", string(rawAfterClean))
 	}
 	if !strings.Contains(string(rawAfterClean), `"user_github"`) {
 		t.Fatalf("user_github MUST be preserved on cleanup")
@@ -281,15 +285,22 @@ func TestSaveImageCreatesPrivateUniqueFilesInsideTheWorkspace(t *testing.T) {
 		if filepath.Ext(path) != ext {
 			t.Errorf("%s: extension must be %s", path, ext)
 		}
-		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
-			t.Errorf("%s: want mode 0600, got %v (%v)", path, fi, err)
+		fi, err := os.Stat(path)
+		if err != nil {
+			t.Errorf("%s: stat failed: %v", path, err)
+		} else if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: want mode 0600, got %v", path, fi.Mode().Perm())
 		}
 	}
 	if got, _ := os.ReadFile(a); string(got) != "png-bytes" {
 		t.Fatalf("content mismatch: %q", got)
 	}
-	if fi, err := os.Stat(filepath.Join(w.Dir(), ImagesDirName)); err != nil || fi.Mode().Perm() != 0o700 {
-		t.Fatalf("images folder must be 0700: %v %v", fi, err)
+	fi, err := os.Stat(filepath.Join(w.Dir(), ImagesDirName))
+	if err != nil || !fi.IsDir() {
+		t.Fatalf("images folder must exist as directory: %v %v", fi, err)
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o700 {
+		t.Fatalf("images folder must be 0700: %v", fi.Mode().Perm())
 	}
 }
 
@@ -335,6 +346,25 @@ func TestSaveImageLeavesNoPartialFileWhenTheWriteFails(t *testing.T) {
 	}
 	defer w.Close()
 	imgDir := filepath.Join(w.Dir(), ImagesDirName)
+	if runtime.GOOS == "windows" {
+		// On Windows NTFS chmod(0500) does not deny directory writes; block mkdir with a regular file.
+		if err := os.WriteFile(imgDir, []byte("blocker"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.SaveImage([]byte("x"), "png"); err == nil {
+			t.Fatal("saving when images path is a regular file must fail")
+		}
+		if entries, err := os.ReadDir(w.Dir()); err != nil {
+			t.Fatal(err)
+		} else {
+			for _, e := range entries {
+				if strings.HasPrefix(e.Name(), ".aish-tmp-") || strings.HasSuffix(e.Name(), ".png") {
+					t.Fatalf("unexpected residual file after failure: %s", e.Name())
+				}
+			}
+		}
+		return
+	}
 	if err := os.MkdirAll(imgDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -351,5 +381,86 @@ func TestSaveImageLeavesNoPartialFileWhenTheWriteFails(t *testing.T) {
 	_ = os.Chmod(imgDir, 0o700)
 	if entries, _ := os.ReadDir(imgDir); len(entries) != 0 {
 		t.Fatalf("no file may remain after a failure: %v", entries)
+	}
+}
+
+func TestExternalMCPSessionConcurrentMultiTabIsolation(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "mcp_config.json")
+	if err := writeFileAtomic(cfgPath, []byte(`{"mcpServers":{"user_srv":{"serverUrl":"https://keep.me"}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	const workers = 12
+	keys := make([]string, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		i := i
+		go func() {
+			defer wg.Done()
+			url := fmt.Sprintf("http://127.0.0.1:%d/mcp", 40000+i)
+			tok := fmt.Sprintf("tok-%d", i)
+			k, err := RegisterExternalMCPSession(cfgPath, "aish_session", url, tok)
+			if err != nil {
+				t.Errorf("RegisterExternalMCPSession(%d) failed: %v", i, err)
+				return
+			}
+			keys[i] = k
+		}()
+	}
+	wg.Wait()
+
+	// Unregister first half concurrently; second half must remain untouched.
+	wg.Add(workers / 2)
+	for i := 0; i < workers/2; i++ {
+		i := i
+		go func() {
+			defer wg.Done()
+			if err := UnregisterExternalMCPSession(cfgPath, keys[i]); err != nil {
+				t.Errorf("UnregisterExternalMCPSession(%d) failed: %v", i, err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	rawMid, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	midText := string(rawMid)
+	for i := 0; i < workers/2; i++ {
+		if strings.Contains(midText, keys[i]) {
+			t.Fatalf("closed session %q still in mcp_config.json", keys[i])
+		}
+	}
+	for i := workers / 2; i < workers; i++ {
+		if !strings.Contains(midText, keys[i]) || !strings.Contains(midText, fmt.Sprintf("tok-%d", i)) {
+			t.Fatalf("active session %d (%q) missing after sibling tabs closed:\n%s", i, keys[i], midText)
+		}
+	}
+
+	// Unregister remaining half concurrently.
+	wg.Add(workers - workers/2)
+	for i := workers / 2; i < workers; i++ {
+		i := i
+		go func() {
+			defer wg.Done()
+			if err := UnregisterExternalMCPSession(cfgPath, keys[i]); err != nil {
+				t.Errorf("UnregisterExternalMCPSession(%d) failed: %v", i, err)
+			}
+		}()
+	}
+	wg.Wait()
+
+	rawEnd, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	endText := string(rawEnd)
+	if strings.Contains(endText, "aish_session") {
+		t.Fatalf("expected all aish_session entries gone, got:\n%s", endText)
+	}
+	if !strings.Contains(endText, "user_srv") {
+		t.Fatalf("expected user_srv preserved, got:\n%s", endText)
 	}
 }

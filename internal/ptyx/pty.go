@@ -10,18 +10,21 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 
 	gopty "github.com/aymanbagabas/go-pty"
 )
 
 // SpawnOptions configures a local CLI process attached to a native pseudoterminal.
 type SpawnOptions struct {
-	Command string
-	Args    []string
-	Dir     string
-	Env     []string
-	Cols    int
-	Rows    int
+	Command     string
+	Args        []string
+	Dir         string
+	Env         []string
+	Cols        int
+	Rows        int
+	SysProcAttr *syscall.SysProcAttr
+	PostStart   func(pid int)
 }
 
 // Session manages a single local process attached to Windows ConPTY or Linux /dev/ptmx.
@@ -73,10 +76,16 @@ func Spawn(ctx context.Context, opts SpawnOptions) (*Session, error) {
 		cmd.Dir = opts.Dir
 	}
 	cmd.Env = mergeEnv(os.Environ(), opts.Env)
+	if opts.SysProcAttr != nil {
+		cmd.SysProcAttr = opts.SysProcAttr
+	}
 
 	if err := cmd.Start(); err != nil {
 		_ = p.Close()
 		return nil, fmt.Errorf("ptyx: start %q: %w", opts.Command, err)
+	}
+	if opts.PostStart != nil && cmd.Process != nil {
+		opts.PostStart(cmd.Process.Pid)
 	}
 
 	s := &Session{

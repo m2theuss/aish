@@ -23,6 +23,15 @@ const (
 	MCPTransportStdioBridge MCPTransport = "stdio-bridge"
 )
 
+// MCPMode defines how a profile delivers aish's ephemeral MCP bridge to the local CLI.
+type MCPMode string
+
+const (
+	MCPModeWorkspaceFile MCPMode = "workspace_file"
+	MCPModeEnvVars       MCPMode = "env_vars"
+	MCPModeExternalJSON  MCPMode = "external_json"
+)
+
 // MCPConfigFormat defines workspace MCP configuration file generation for a CLI profile.
 type MCPConfigFormat string
 
@@ -51,26 +60,45 @@ const (
 	ImagePastePath ImagePasteMode = "path"
 )
 
-// presetImagePaste holds the defaults of the known presets. claude and agy were confirmed in practice (PNG, JPEG
-// and quoted paths with spaces); gemini reads images by path per its documentation; codex and opencode are not
-// confirmed and stay off (see the terminal-image-paste design).
-var presetImagePaste = map[string]ImagePasteMode{
-	"claude":   ImagePastePath,
-	"agy":      ImagePastePath,
-	"gemini":   ImagePastePath,
-	"codex":    ImagePasteNone,
-	"opencode": ImagePasteNone,
-}
-
-// EffectiveImagePaste returns the mode in effect: the declared one, else the preset default, else none.
+// EffectiveImagePaste returns the declared image paste mode, defaulting to ImagePastePath when omitted.
 func (p CLIProfile) EffectiveImagePaste() ImagePasteMode {
 	if p.ImagePaste != "" {
 		return p.ImagePaste
 	}
-	if m, ok := presetImagePaste[p.Name]; ok {
-		return m
+	return ImagePastePath
+}
+
+// SandboxLevel declares the OS process isolation level for a local CLI profile ("strict", "standard", or "off").
+type SandboxLevel string
+
+const (
+	SandboxStrict   SandboxLevel = "strict"
+	SandboxStandard SandboxLevel = "standard"
+	SandboxOff      SandboxLevel = "off"
+)
+
+// EffectiveSandbox returns the declared sandbox level, defaulting to SandboxStrict when omitted.
+func (p CLIProfile) EffectiveSandbox() SandboxLevel {
+	s := SandboxLevel(strings.ToLower(strings.TrimSpace(string(p.Sandbox))))
+	if s != "" {
+		return s
 	}
-	return ImagePasteNone
+	return SandboxStrict
+}
+
+// EffectiveSandbox returns the declared fallback sandbox level, defaulting to SandboxStrict when omitted.
+func (f FallbackConfig) EffectiveSandbox() SandboxLevel {
+	s := SandboxLevel(strings.ToLower(strings.TrimSpace(string(f.Sandbox))))
+	if s != "" {
+		return s
+	}
+	return SandboxStrict
+}
+
+func strSlicePtr(s ...string) *[]string {
+	cp := make([]string, len(s))
+	copy(cp, s)
+	return &cp
 }
 
 var profileNameRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
@@ -92,25 +120,69 @@ var validPlaceholders = map[string]struct{}{
 
 // CLIProfile declaratively configures how aish spawns and bridges a local AI CLI agent.
 type CLIProfile struct {
-	Name         string            `json:"name"`
-	Description  string            `json:"description,omitempty"`
-	Command      string            `json:"command"`
-	Transport    MCPTransport      `json:"transport"`
-	ConfigFormat MCPConfigFormat   `json:"config_format,omitempty"`
-	ConfigPath   string            `json:"config_path,omitempty"`
-	Args         []string          `json:"args,omitempty"`
-	ContinueArgs []string          `json:"continue_args,omitempty"`
-	Env          map[string]string `json:"env,omitempty"`
-	// ImagePaste says whether the agent accepts an image pasted as a file path in its prompt. Empty means the
-	// default of the known preset with the same name, and "none" for a custom profile.
+	Name                    string            `json:"name"`
+	Description             string            `json:"description,omitempty"`
+	Command                 string            `json:"command"`
+	Transport               MCPTransport      `json:"transport,omitempty"`
+	MCPMode                 MCPMode           `json:"mcp_mode,omitempty"`
+	ConfigFormat            MCPConfigFormat   `json:"config_format,omitempty"`
+	ConfigPath              string            `json:"config_path,omitempty"`
+	ExternalMCPPath         string            `json:"external_mcp_path,omitempty"`
+	ExternalMCPKey          string            `json:"external_mcp_key,omitempty"`
+	Args                    []string          `json:"args,omitempty"`
+	ContinueArgs            []string          `json:"continue_args,omitempty"`
+	EmptyPromptArgs         *[]string         `json:"empty_prompt_args,omitempty"`
+	ContinueEmptyPromptArgs *[]string         `json:"continue_empty_prompt_args,omitempty"`
+	Env                     map[string]string `json:"env,omitempty"`
+	// ImagePaste says whether the agent accepts an image pasted as a file path in its prompt ("path" or "none").
 	ImagePaste ImagePasteMode `json:"image_paste,omitempty"`
+	// Sandbox configures local OS process isolation ("strict", "standard", or "off"; defaults to "strict").
+	Sandbox SandboxLevel `json:"sandbox,omitempty"`
 }
 
-// ProfileRegistry holds all configured AI CLI profiles and the default agent selection.
+// FallbackConfig declaratively configures how unlisted PATH binaries are invoked via `@<binary>`.
+type FallbackConfig struct {
+	Transport       MCPTransport      `json:"transport,omitempty"`
+	MCPMode         MCPMode           `json:"mcp_mode,omitempty"`
+	ConfigFormat    MCPConfigFormat   `json:"config_format,omitempty"`
+	ConfigPath      string            `json:"config_path,omitempty"`
+	ExternalMCPPath string            `json:"external_mcp_path,omitempty"`
+	ExternalMCPKey  string            `json:"external_mcp_key,omitempty"`
+	Args            []string          `json:"args,omitempty"`
+	ContinueArgs    []string          `json:"continue_args,omitempty"`
+	EmptyPromptArgs *[]string         `json:"empty_prompt_args,omitempty"`
+	Env             map[string]string `json:"env,omitempty"`
+	ImagePaste      ImagePasteMode    `json:"image_paste,omitempty"`
+	Sandbox         SandboxLevel      `json:"sandbox,omitempty"`
+}
+
+// DefaultFallbackConfig returns the default universal fallback template for unlisted PATH binaries.
+func DefaultFallbackConfig() FallbackConfig {
+	return FallbackConfig{
+		Transport:       MCPTransportHTTP,
+		MCPMode:         MCPModeWorkspaceFile,
+		ConfigFormat:    MCPConfigFormatMCPServersHTTP,
+		ConfigPath:      "mcp.json",
+		Args:            []string{"{{prompt}}"},
+		EmptyPromptArgs: strSlicePtr(),
+		ImagePaste:      ImagePastePath,
+		Env: map[string]string{
+			"AISH_REMOTE_HOST": "{{server_host}}",
+			"AISH_REMOTE_USER": "{{server_user}}",
+			"AISH_REMOTE_PWD":  "{{remote_cwd}}",
+			"AISH_MODE":        "{{mode}}",
+		},
+	}
+}
+
+// ProfileRegistry holds all configured AI CLI profiles, optional extra search paths, fallback template,
+// and the default agent selection.
 type ProfileRegistry struct {
-	Version      int          `json:"version"`
-	DefaultAgent string       `json:"default_agent"`
-	Profiles     []CLIProfile `json:"profiles"`
+	Version      int             `json:"version"`
+	DefaultAgent string          `json:"default_agent"`
+	ExtraPaths   []string        `json:"extra_paths,omitempty"`
+	Fallback     *FallbackConfig `json:"fallback,omitempty"`
+	Profiles     []CLIProfile    `json:"profiles"`
 }
 
 // InvocationParams supplies runtime session values for template expansion when launching a CLI.
@@ -140,24 +212,32 @@ type ResolvedInvocation struct {
 	Transport      MCPTransport
 	ConfigFormat   MCPConfigFormat
 	ConfigPath     string
+	Sandbox        SandboxLevel
 	IsContinuation bool
 	Cleanup        func()
 }
 
 // DefaultProfileRegistry returns out-of-the-box editable presets for agy, claude, gemini, codex, and opencode.
 func DefaultProfileRegistry() *ProfileRegistry {
+	fb := DefaultFallbackConfig()
 	return &ProfileRegistry{
 		Version:      currentProfilesVersion,
 		DefaultAgent: "claude",
+		Fallback:     &fb,
 		Profiles: []CLIProfile{
 			{
-				Name:         "agy",
-				Description:  "Antigravity CLI (agy)",
-				Command:      "agy",
-				Transport:    MCPTransportHTTP,
-				ConfigFormat: MCPConfigFormatAgyGlobal,
-				Args:         []string{"-i", "{{prompt}}"},
-				ContinueArgs: []string{"-c", "-i", "{{prompt}}"},
+				Name:            "agy",
+				Description:     "Antigravity CLI (agy)",
+				Command:         "agy",
+				Transport:       MCPTransportHTTP,
+				MCPMode:         MCPModeExternalJSON,
+				ConfigFormat:    MCPConfigFormatAgyGlobal,
+				ExternalMCPPath: "~/.gemini/config/mcp_config.json",
+				ExternalMCPKey:  "aish_session",
+				Args:            []string{"-i", "{{prompt}}"},
+				ContinueArgs:    []string{"-c", "-i", "{{prompt}}"},
+				EmptyPromptArgs: strSlicePtr(),
+				ImagePaste:      ImagePastePath,
 				Env: map[string]string{
 					"AISH_REMOTE_HOST": "{{server_host}}",
 					"AISH_REMOTE_USER": "{{server_user}}",
@@ -170,6 +250,7 @@ func DefaultProfileRegistry() *ProfileRegistry {
 				Description:  "Anthropic Claude Code CLI",
 				Command:      "claude",
 				Transport:    MCPTransportHTTP,
+				MCPMode:      MCPModeWorkspaceFile,
 				ConfigFormat: MCPConfigFormatMCPServersHTTP,
 				ConfigPath:   "mcp.json",
 				Args: []string{
@@ -185,6 +266,12 @@ func DefaultProfileRegistry() *ProfileRegistry {
 					"--disallowedTools", "Bash,Edit,Write,NotebookEdit",
 					"{{prompt}}",
 				},
+				EmptyPromptArgs: strSlicePtr(
+					"--mcp-config", "{{mcp_config}}",
+					"--strict-mcp-config",
+					"--disallowedTools", "Bash,Edit,Write,NotebookEdit",
+				),
+				ImagePaste: ImagePastePath,
 				Env: map[string]string{
 					"AISH_REMOTE_HOST": "{{server_host}}",
 					"AISH_REMOTE_USER": "{{server_user}}",
@@ -192,14 +279,17 @@ func DefaultProfileRegistry() *ProfileRegistry {
 				},
 			},
 			{
-				Name:         "gemini",
-				Description:  "Google Gemini CLI",
-				Command:      "gemini",
-				Transport:    MCPTransportHTTP,
-				ConfigFormat: MCPConfigFormatGeminiHTTP,
-				ConfigPath:   filepath.ToSlash(filepath.Join(".gemini", "settings.json")),
-				Args:         []string{"--skip-trust", "-i", "{{prompt}}"},
-				ContinueArgs: []string{"-r", "latest", "--skip-trust", "-i", "{{prompt}}"},
+				Name:            "gemini",
+				Description:     "Google Gemini CLI",
+				Command:         "gemini",
+				Transport:       MCPTransportHTTP,
+				MCPMode:         MCPModeWorkspaceFile,
+				ConfigFormat:    MCPConfigFormatGeminiHTTP,
+				ConfigPath:      filepath.ToSlash(filepath.Join(".gemini", "settings.json")),
+				Args:            []string{"--skip-trust", "-i", "{{prompt}}"},
+				ContinueArgs:    []string{"-r", "latest", "--skip-trust", "-i", "{{prompt}}"},
+				EmptyPromptArgs: strSlicePtr("--skip-trust"),
+				ImagePaste:      ImagePastePath,
 				Env: map[string]string{
 					"AISH_REMOTE_HOST": "{{server_host}}",
 					"AISH_REMOTE_USER": "{{server_user}}",
@@ -207,14 +297,17 @@ func DefaultProfileRegistry() *ProfileRegistry {
 				},
 			},
 			{
-				Name:         "codex",
-				Description:  "OpenAI Codex CLI",
-				Command:      "codex",
-				Transport:    MCPTransportStdioBridge,
-				ConfigFormat: MCPConfigFormatMCPServersStdio,
-				ConfigPath:   "mcp.json",
-				Args:         []string{"{{prompt}}"},
-				ContinueArgs: []string{"resume", "--last", "{{prompt}}"},
+				Name:            "codex",
+				Description:     "OpenAI Codex CLI",
+				Command:         "codex",
+				Transport:       MCPTransportStdioBridge,
+				MCPMode:         MCPModeWorkspaceFile,
+				ConfigFormat:    MCPConfigFormatMCPServersStdio,
+				ConfigPath:      "mcp.json",
+				Args:            []string{"{{prompt}}"},
+				ContinueArgs:    []string{"resume", "--last", "{{prompt}}"},
+				EmptyPromptArgs: strSlicePtr(),
+				ImagePaste:      ImagePasteNone,
 				Env: map[string]string{
 					"CODEX_MCP_CONFIG": "{{mcp_config}}",
 					"AISH_REMOTE_HOST": "{{server_host}}",
@@ -223,14 +316,17 @@ func DefaultProfileRegistry() *ProfileRegistry {
 				},
 			},
 			{
-				Name:         "opencode",
-				Description:  "OpenCode CLI",
-				Command:      "opencode",
-				Transport:    MCPTransportHTTP,
-				ConfigFormat: MCPConfigFormatMCPServersHTTP,
-				ConfigPath:   "opencode.json",
-				Args:         []string{"--prompt", "{{prompt}}"},
-				ContinueArgs: []string{"--continue", "--prompt", "{{prompt}}"},
+				Name:            "opencode",
+				Description:     "OpenCode CLI",
+				Command:         "opencode",
+				Transport:       MCPTransportHTTP,
+				MCPMode:         MCPModeWorkspaceFile,
+				ConfigFormat:    MCPConfigFormatMCPServersHTTP,
+				ConfigPath:      "opencode.json",
+				Args:            []string{"--prompt", "{{prompt}}"},
+				ContinueArgs:    []string{"--continue", "--prompt", "{{prompt}}"},
+				EmptyPromptArgs: strSlicePtr(),
+				ImagePaste:      ImagePasteNone,
 				Env: map[string]string{
 					"OPENCODE_MCP_CONFIG": "{{mcp_config}}",
 					"AISH_REMOTE_HOST":    "{{server_host}}",
@@ -255,10 +351,20 @@ func (p CLIProfile) Validate() error {
 	default:
 		return fmt.Errorf("%w: profile %q image_paste %q must be %q or %q", ErrInvalidProfile, p.Name, p.ImagePaste, ImagePastePath, ImagePasteNone)
 	}
-	switch p.Transport {
+	switch SandboxLevel(strings.ToLower(strings.TrimSpace(string(p.Sandbox)))) {
+	case "", SandboxStrict, SandboxStandard, SandboxOff:
+	default:
+		return fmt.Errorf("%w: profile %q sandbox %q must be %q, %q, or %q", ErrInvalidProfile, p.Name, p.Sandbox, SandboxStrict, SandboxStandard, SandboxOff)
+	}
+	switch p.EffectiveTransport() {
 	case MCPTransportHTTP, MCPTransportStdioBridge:
 	default:
 		return fmt.Errorf("%w: profile %q unsupported transport %q", ErrInvalidProfile, p.Name, p.Transport)
+	}
+	switch p.EffectiveMCPMode() {
+	case MCPModeWorkspaceFile, MCPModeEnvVars, MCPModeExternalJSON:
+	default:
+		return fmt.Errorf("%w: profile %q unsupported mcp_mode %q", ErrInvalidProfile, p.Name, p.MCPMode)
 	}
 	switch p.effectiveConfigFormat() {
 	case MCPConfigFormatNone, MCPConfigFormatMCPServersHTTP, MCPConfigFormatGeminiHTTP, MCPConfigFormatMCPServersStdio, MCPConfigFormatAgyGlobal:
@@ -285,6 +391,20 @@ func (p CLIProfile) Validate() error {
 			return fmt.Errorf("profile %q continue_args[%d]: %w", p.Name, i, err)
 		}
 	}
+	if p.EmptyPromptArgs != nil {
+		for i, arg := range *p.EmptyPromptArgs {
+			if err := validateTemplateString(arg); err != nil {
+				return fmt.Errorf("profile %q empty_prompt_args[%d]: %w", p.Name, i, err)
+			}
+		}
+	}
+	if p.ContinueEmptyPromptArgs != nil {
+		for i, arg := range *p.ContinueEmptyPromptArgs {
+			if err := validateTemplateString(arg); err != nil {
+				return fmt.Errorf("profile %q continue_empty_prompt_args[%d]: %w", p.Name, i, err)
+			}
+		}
+	}
 	for k, v := range p.Env {
 		if strings.TrimSpace(k) == "" || strings.ContainsRune(k, '=') {
 			return fmt.Errorf("%w: profile %q invalid env key %q", ErrInvalidProfile, p.Name, k)
@@ -296,11 +416,60 @@ func (p CLIProfile) Validate() error {
 	return nil
 }
 
+// EffectiveTransport returns the profile's MCP transport, defaulting to HTTP when omitted.
+func (p CLIProfile) EffectiveTransport() MCPTransport {
+	if p.Transport == "" {
+		return MCPTransportHTTP
+	}
+	return p.Transport
+}
+
+// EffectiveMCPMode resolves the declarative mcp_mode, inferring it from legacy config_format when omitted.
+func (p CLIProfile) EffectiveMCPMode() MCPMode {
+	if p.MCPMode != "" {
+		return p.MCPMode
+	}
+	switch p.ConfigFormat {
+	case MCPConfigFormatAgyGlobal:
+		return MCPModeExternalJSON
+	case MCPConfigFormatNone:
+		return MCPModeEnvVars
+	case "":
+		if strings.TrimSpace(p.ExternalMCPPath) != "" {
+			return MCPModeExternalJSON
+		}
+		if strings.TrimSpace(p.ConfigPath) != "" {
+			return MCPModeWorkspaceFile
+		}
+		return MCPModeEnvVars
+	default:
+		return MCPModeWorkspaceFile
+	}
+}
+
 func (p CLIProfile) effectiveConfigFormat() MCPConfigFormat {
-	if p.ConfigFormat == "" {
+	if p.ConfigFormat != "" {
+		return p.ConfigFormat
+	}
+	switch p.EffectiveMCPMode() {
+	case MCPModeWorkspaceFile:
+		if p.EffectiveTransport() == MCPTransportStdioBridge {
+			return MCPConfigFormatMCPServersStdio
+		}
+		return MCPConfigFormatMCPServersHTTP
+	case MCPModeExternalJSON:
+		return MCPConfigFormatAgyGlobal
+	default:
 		return MCPConfigFormatNone
 	}
-	return p.ConfigFormat
+}
+
+// EffectiveExternalMCPKey returns the mcpServers key used in external_json mode.
+func (p CLIProfile) EffectiveExternalMCPKey() string {
+	if k := strings.TrimSpace(p.ExternalMCPKey); k != "" {
+		return k
+	}
+	return agySessionServerName
 }
 
 // EffectiveConfigPath returns the workspace-relative MCP config path for the profile.
@@ -400,7 +569,70 @@ func (r *ProfileRegistry) Validate() error {
 	if strings.TrimSpace(r.DefaultAgent) == "" || !hasDefault {
 		return fmt.Errorf("%w: default_agent %q does not match any registered profile", ErrInvalidProfile, r.DefaultAgent)
 	}
+	if r.Fallback != nil {
+		if err := r.fallbackToProfile("fallback").Validate(); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// EffectiveFallback returns the configured fallback template, or DefaultFallbackConfig when omitted.
+func (r *ProfileRegistry) EffectiveFallback() FallbackConfig {
+	def := DefaultFallbackConfig()
+	if r == nil || r.Fallback == nil {
+		return def
+	}
+	fb := *r.Fallback
+	if fb.Transport == "" {
+		fb.Transport = def.Transport
+	}
+	if fb.MCPMode == "" {
+		fb.MCPMode = def.MCPMode
+	}
+	if fb.ConfigFormat == "" && fb.MCPMode == MCPModeWorkspaceFile {
+		fb.ConfigFormat = def.ConfigFormat
+	}
+	if fb.ConfigPath == "" && fb.MCPMode == MCPModeWorkspaceFile {
+		fb.ConfigPath = def.ConfigPath
+	}
+	if fb.Args == nil {
+		fb.Args = append([]string(nil), def.Args...)
+	}
+	if fb.EmptyPromptArgs == nil {
+		fb.EmptyPromptArgs = strSlicePtr()
+	}
+	if fb.ImagePaste == "" {
+		fb.ImagePaste = def.ImagePaste
+	}
+	if fb.Env == nil {
+		fb.Env = make(map[string]string, len(def.Env))
+		for k, v := range def.Env {
+			fb.Env[k] = v
+		}
+	}
+	return fb
+}
+
+func (r *ProfileRegistry) fallbackToProfile(binName string) CLIProfile {
+	fb := r.EffectiveFallback()
+	return CLIProfile{
+		Name:            binName,
+		Description:     "Universal PATH CLI fallback",
+		Command:         binName,
+		Transport:       fb.Transport,
+		MCPMode:         fb.MCPMode,
+		ConfigFormat:    fb.ConfigFormat,
+		ConfigPath:      fb.ConfigPath,
+		ExternalMCPPath: fb.ExternalMCPPath,
+		ExternalMCPKey:  fb.ExternalMCPKey,
+		Args:            append([]string(nil), fb.Args...),
+		ContinueArgs:    append([]string(nil), fb.ContinueArgs...),
+		EmptyPromptArgs: cloneStrSlicePtr(fb.EmptyPromptArgs),
+		Env:             cloneStringMap(fb.Env),
+		ImagePaste:      fb.ImagePaste,
+		Sandbox:         fb.Sandbox,
+	}
 }
 
 // Get looks up a profile by name, falling back to DefaultAgent when name is empty.
@@ -458,32 +690,21 @@ func (r *ProfileRegistry) Delete(name string) error {
 // or synthesizes a universal fallback profile for any unlisted CLI binary on PATH.
 func (r *ProfileRegistry) GetOrFallback(name string) (CLIProfile, error) {
 	if p, ok := r.Get(name); ok {
+		if p.ImagePaste == "" {
+			p.ImagePaste = r.EffectiveFallback().ImagePaste
+		}
 		return p, nil
 	}
 	bin := strings.TrimSpace(name)
 	if bin == "" {
 		return CLIProfile{}, fmt.Errorf("%w: empty agent name and no default configured", ErrProfileNotFound)
 	}
-	return UniversalFallbackProfile(bin), nil
+	return r.fallbackToProfile(bin), nil
 }
 
 // UniversalFallbackProfile builds an ad-hoc profile for any CLI binary not listed in agents.json.
 func UniversalFallbackProfile(binName string) CLIProfile {
-	return CLIProfile{
-		Name:         binName,
-		Description:  "Universal PATH CLI fallback",
-		Command:      binName,
-		Transport:    MCPTransportHTTP,
-		ConfigFormat: MCPConfigFormatMCPServersHTTP,
-		ConfigPath:   "mcp.json",
-		Args:         []string{"{{prompt}}"},
-		Env: map[string]string{
-			"AISH_REMOTE_HOST": "{{server_host}}",
-			"AISH_REMOTE_USER": "{{server_user}}",
-			"AISH_REMOTE_PWD":  "{{remote_cwd}}",
-			"AISH_MODE":        "{{mode}}",
-		},
-	}
+	return (*ProfileRegistry)(nil).fallbackToProfile(binName)
 }
 
 // Resolve selects the named (or default) CLI profile — falling back universally to any binary name —
@@ -513,7 +734,13 @@ func (r *ProfileRegistry) Resolve(agentName string, params InvocationParams) (Re
 	}
 
 	if strings.TrimSpace(params.Prompt) == "" {
-		rawArgs = dropEmptyPromptArgs(rawArgs)
+		if params.IsContinuation && profile.ContinueEmptyPromptArgs != nil {
+			rawArgs = *profile.ContinueEmptyPromptArgs
+		} else if profile.EmptyPromptArgs != nil {
+			rawArgs = *profile.EmptyPromptArgs
+		} else {
+			rawArgs = dropEmptyPromptArgs(rawArgs)
+		}
 	}
 
 	args := make([]string, len(rawArgs))
@@ -573,6 +800,7 @@ func (r *ProfileRegistry) Resolve(agentName string, params InvocationParams) (Re
 		Transport:      profile.Transport,
 		ConfigFormat:   profile.effectiveConfigFormat(),
 		ConfigPath:     params.MCPConfigPath,
+		Sandbox:        profile.EffectiveSandbox(),
 		IsContinuation: params.IsContinuation,
 	}, nil
 }
@@ -591,6 +819,12 @@ func ParseProfilesJSON(data []byte) (*ProfileRegistry, error) {
 	}
 	for i := range reg.Profiles {
 		reg.Profiles[i].Name = strings.ToLower(strings.TrimSpace(reg.Profiles[i].Name))
+		if reg.Profiles[i].Sandbox != "" {
+			reg.Profiles[i].Sandbox = SandboxLevel(strings.ToLower(strings.TrimSpace(string(reg.Profiles[i].Sandbox))))
+		}
+	}
+	if reg.Fallback != nil && reg.Fallback.Sandbox != "" {
+		reg.Fallback.Sandbox = SandboxLevel(strings.ToLower(strings.TrimSpace(string(reg.Fallback.Sandbox))))
 	}
 	reg.DefaultAgent = strings.ToLower(strings.TrimSpace(reg.DefaultAgent))
 	if err := reg.Validate(); err != nil {
@@ -605,6 +839,23 @@ func LoadProfiles(path string) (*ProfileRegistry, error) {
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return DefaultProfileRegistry(), nil
+		}
+		return nil, fmt.Errorf("read profiles %q: %w", path, err)
+	}
+	return ParseProfilesJSON(data)
+}
+
+// EnsureProfiles loads profiles from path when present, or atomically writes DefaultProfileRegistry
+// to path on first launch so users can freely inspect and edit agents.json.
+func EnsureProfiles(path string) (*ProfileRegistry, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			reg := DefaultProfileRegistry()
+			if saveErr := SaveProfiles(path, reg); saveErr != nil {
+				return reg, saveErr
+			}
+			return reg, nil
 		}
 		return nil, fmt.Errorf("read profiles %q: %w", path, err)
 	}
@@ -696,6 +947,25 @@ func expandTemplateString(tmpl string, values map[string]string) (string, error)
 	}
 }
 
+func cloneStrSlicePtr(src *[]string) *[]string {
+	if src == nil {
+		return nil
+	}
+	cp := append([]string(nil), (*src)...)
+	return &cp
+}
+
+func cloneStringMap(src map[string]string) map[string]string {
+	if src == nil {
+		return nil
+	}
+	out := make(map[string]string, len(src))
+	for k, v := range src {
+		out[k] = v
+	}
+	return out
+}
+
 func cloneProfile(p CLIProfile) CLIProfile {
 	out := p
 	if p.Args != nil {
@@ -704,24 +974,17 @@ func cloneProfile(p CLIProfile) CLIProfile {
 	if p.ContinueArgs != nil {
 		out.ContinueArgs = append([]string(nil), p.ContinueArgs...)
 	}
-	if p.Env != nil {
-		out.Env = make(map[string]string, len(p.Env))
-		for k, v := range p.Env {
-			out.Env[k] = v
-		}
-	}
+	out.EmptyPromptArgs = cloneStrSlicePtr(p.EmptyPromptArgs)
+	out.ContinueEmptyPromptArgs = cloneStrSlicePtr(p.ContinueEmptyPromptArgs)
+	out.Env = cloneStringMap(p.Env)
 	return out
 }
 
-// dropEmptyPromptArgs removes the prompt placeholder (and the prompt flag directly before it) so an agent
-// started without text opens as a plain interactive session instead of receiving an empty argument.
+// dropEmptyPromptArgs omits any argument containing {{prompt}} when a profile does not declare empty_prompt_args.
 func dropEmptyPromptArgs(args []string) []string {
 	out := make([]string, 0, len(args))
 	for _, a := range args {
-		if a == "{{prompt}}" {
-			if n := len(out); n > 0 && (out[n-1] == "-i" || out[n-1] == "--prompt") {
-				out = out[:n-1]
-			}
+		if strings.Contains(a, "{{prompt}}") {
 			continue
 		}
 		out = append(out, a)

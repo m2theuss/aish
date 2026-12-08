@@ -4,6 +4,16 @@
 
 Requer Go `1.25.1+`. O ponto de entrada é `cmd/aish`.
 
+## Scripts de Build Rápido
+
+- **Windows (`CGO_ENABLED=0`, sem ferramentas externas):**
+  - Execute `.\build.bat` (ou `.\build.bat -SkipTests` para build rápido) na raiz do repositório.
+  - Chama `scripts/build.ps1`, valida `go version`, roda `go vet ./...` e `go test -count=1 ./...` (salvo com `-SkipTests`), gera **obrigatoriamente** o `.syso` do ícone em Go puro (`cmd/aish-winres`), compila `dist/aish-windows-amd64.exe` e `aish.exe`, verifica o recurso `RT_GROUP_ICON` nos dois binários e remove o `.syso` temporário ao final.
+- **Linux (`CGO_ENABLED=1`):**
+  - Execute `./build.sh` (ou `./build.sh --skip-tests`), que delega para `scripts/build.sh`.
+  - Valida Go, compilador C, `assets/aish-logo.png` e as libs gráficas do Gio via `pkg-config` (exibindo comandos de `apt`/`dnf`/`pacman` se faltar algo), roda `go vet ./...` e `go test -count=1 ./...`, e gera `dist/aish-linux-$(uname -m)`, `dist/aish.png` e `dist/aish.desktop`.
+  - Ao abrir por dois cliques, o binário Linux define `_NET_WM_ICON` diretamente no X11 e sincroniza silenciosamente `~/.local/share` para compositores Wayland.
+
 ## Linux
 
 Os backends de janela (X11 e Wayland) são código C, então o build exige `CGO_ENABLED=1`, um compilador C e os headers de desenvolvimento abaixo. No Debian e no Ubuntu:

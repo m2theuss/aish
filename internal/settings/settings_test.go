@@ -3,6 +3,7 @@ package settings
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -23,6 +24,12 @@ func TestSetKeepsOtherKeysAndRoundTrips(t *testing.T) {
 	}
 	if raw, ok := Get(dir, "language"); !ok || string(raw) != `"en"` {
 		t.Fatalf("language: %s %v", raw, ok)
+	}
+	if s, ok := GetString(dir, "language"); !ok || s != "en" {
+		t.Fatalf("GetString(language) = (%q, %v), want (en, true)", s, ok)
+	}
+	if _, ok := GetString(dir, "zoom"); ok {
+		t.Fatal("GetString must return false for integer values")
 	}
 }
 
@@ -48,8 +55,11 @@ func TestSetIsPrivateAtomicAndLeavesNoTemporaryFiles(t *testing.T) {
 		}
 	}
 	fi, err := os.Stat(filepath.Join(dir, FileName))
-	if err != nil || fi.Mode().Perm() != 0o600 {
-		t.Fatalf("want mode 0600, got %v %v", fi, err)
+	if err != nil || !fi.Mode().IsRegular() {
+		t.Fatalf("want settings.json regular file, got %v %v", fi, err)
+	}
+	if runtime.GOOS != "windows" && fi.Mode().Perm() != 0o600 {
+		t.Fatalf("want mode 0600, got %v", fi.Mode().Perm())
 	}
 	entries, _ := os.ReadDir(dir)
 	if len(entries) != 1 {

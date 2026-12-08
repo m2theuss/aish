@@ -341,11 +341,7 @@ func (a *App) layoutTopTabBar(gtx layout.Context) layout.Dimensions {
 
 func (a *App) layoutSidebar(gtx layout.Context) layout.Dimensions {
 	if a.addServerBtn.Clicked(gtx) {
-		defAgent := "claude"
-		if a.profiles != nil && a.profiles.DefaultAgent != "" {
-			defAgent = a.profiles.DefaultAgent
-		}
-		a.serverModal.OpenAdd(defAgent)
+		a.serverModal.OpenAdd(resolveDefaultAgent("", a.paths.Dir, a.profiles))
 	}
 
 	sideW := sidebarWidthPx(gtx.Metric, a.windowW)

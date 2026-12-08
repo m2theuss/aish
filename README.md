@@ -14,7 +14,7 @@
 - **Agent sessions:** `@<agent>` opens an interactive agent, `Suspend` frees the tab while keeping the SSH connection and the agent, a session selector in the tab corner resumes or ends each session, and `Ctrl+C` twice ends an unresponsive agent. See [usage](docs/usage.md).
 - **Inline `@` AI Trigger & Local PTY:** Typing `@<agent> <prompt>` (or `@ <prompt>` for the server's default agent) at the start of a normal shell line intercepts input locally before sending bytes to the remote server. The requested CLI runs inside a native local pseudoterminal (`github.com/aymanbagabas/go-pty`: ConPTY on Windows, `/dev/ptmx` on Linux) within the same tab viewport, then returns seamlessly to the SSH prompt on exit.
 - **Provider-Agnostic via Ephemeral MCP Bridge:** Each invocation starts an in-memory Streamable HTTP MCP server (`github.com/modelcontextprotocol/go-sdk/mcp`) bound to `127.0.0.1:0` with a CSPRNG Bearer token (plus an `aish --mcp-bridge` `stdio` proxy for stdio-only CLIs).
-- **Per-Tab Ephemeral Workspaces & External `agents.json`:** Each tab runs CLIs inside a temporary workspace directory (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md` refreshed with server info, tracked `$PWD`, active safety mode, last ~60 terminal lines, and MCP action history). Editable presets in `<ConfigDir>/agents.json` support `agy` (managing `"aish_session"` in `~/.gemini/config/mcp_config.json`), `claude`, `gemini`, `codex`, `opencode`, plus a universal `PATH` fallback for any unlisted CLI binary.
+- **Per-Tab Ephemeral Workspaces & Auto-Generated `agents.json`:** Each tab runs CLIs inside a temporary workspace directory (`CLAUDE.md`, `GEMINI.md`, `AGENTS.md` refreshed with server info, tracked `$PWD`, active safety mode, last ~60 terminal lines, and MCP action history). On first launch, `aish` auto-generates an editable `<ConfigDir>/agents.json` supporting `args`, `continue_args`, `empty_prompt_args`, `env`, `mcp_mode` (`workspace_file`, `env_vars`, `external_json`), `image_paste` (`path`/`none`), `extra_paths`, and a configurable `fallback` block so any unlisted binary on `PATH` invoked via `@<cli>` works out of the box with workspace files, standard `AISH_*` env vars, and image paste.
 
 ## Architecture Overview
 
@@ -49,7 +49,22 @@
 
 ## Build & Run
 
-Go `1.25.1+`. Linux builds need `CGO_ENABLED=1` and system packages; Windows builds need no C toolchain. Exact commands, package names, the icon and the tests are in [docs/build.md](docs/build.md).
+Go `1.25.1+`. Quick native build scripts are included at the repository root (zero external tools needed on Windows):
+
+- **Windows 10/11 (PowerShell / CMD, `CGO_ENABLED=0`):**
+  ```powershell
+  .\build.bat              # runs go vet, go test -count=1 ./..., embeds the icon (.syso), verifies PE icon, writes dist/aish-windows-amd64.exe + aish.exe
+  .\build.bat -SkipTests   # fast build (runs go vet + embeds icon, skips go test)
+  # Or directly:
+  powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -SkipTests
+  ```
+- **Linux (X11 / Wayland, `CGO_ENABLED=1`):**
+  ```bash
+  ./build.sh               # checks pkg-config Gio deps, runs go vet + go test -count=1 ./..., writes dist/aish-linux-$(uname -m)
+  ./build.sh --skip-tests  # fast build without running tests
+  ```
+
+The portable Linux binary sets `_NET_WM_ICON` directly on X11 windows and silently syncs `~/.local/share/applications/aish.desktop` + `hicolor` icons on launch so the taskbar/dock displays the `aish` logo immediately on double-click without manual installation. Exact dependency lists and `packaging/build.sh` cross-compilation notes are in [docs/build.md](docs/build.md).
 
 ## Safety Model (Read mode vs Edit mode)
 

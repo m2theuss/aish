@@ -14,6 +14,8 @@ import (
 	"github.com/matheusmota/aish/internal/i18n"
 	"github.com/matheusmota/aish/internal/mcpbridge"
 	"github.com/matheusmota/aish/internal/ptyx"
+	"github.com/matheusmota/aish/internal/sandbox"
+	"github.com/matheusmota/aish/internal/settings"
 	"github.com/matheusmota/aish/internal/shellenv"
 	"github.com/matheusmota/aish/internal/terminal"
 )
@@ -42,11 +44,12 @@ type AgentSession struct {
 	// as the profile name, made unique in the tab, and can be renamed. Guarded by the owning TabSession.mu.
 	DisplayName string
 
-	pty     *ptyx.Session
-	bridge  *mcpbridge.Bridge
-	cancel  context.CancelFunc
-	cleanup func()
-	state   AgentState // guarded by the owning TabSession.mu
+	pty          *ptyx.Session
+	bridge       *mcpbridge.Bridge
+	cancel       context.CancelFunc
+	cleanup      func()
+	sandboxClose func() error
+	state        AgentState // guarded by the owning TabSession.mu
 
 	once sync.Once
 
@@ -104,6 +107,9 @@ func (a *AgentSession) shutdown() {
 			_ = a.pty.Kill()
 			_ = a.pty.Close()
 		}
+		if a.sandboxClose != nil {
+			_ = a.sandboxClose()
+		}
 		if a.bridge != nil {
 			ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 			_ = a.bridge.Close(ctx)
@@ -116,6 +122,28 @@ func (a *AgentSession) shutdown() {
 			_ = a.Engine.Close()
 		}
 	})
+}
+
+// resolveDefaultAgent picks the default agent from server config, settings.json, or agents.json
+// without hardcoding any vendor name in the UI layer.
+func resolveDefaultAgent(serverDefault, configDir string, profiles *config.ProfileRegistry) string {
+	if s := strings.TrimSpace(serverDefault); s != "" {
+		return s
+	}
+	if configDir != "" {
+		if pref, ok := settings.GetString(configDir, "default_agent"); ok && strings.TrimSpace(pref) != "" {
+			return strings.TrimSpace(pref)
+		}
+	}
+	if profiles != nil {
+		if d := strings.TrimSpace(profiles.DefaultAgent); d != "" {
+			return d
+		}
+		if names := profiles.Names(); len(names) > 0 {
+			return names[0]
+		}
+	}
+	return ""
 }
 
 func (s *TabSession) agentNames() []string {
@@ -168,10 +196,7 @@ func (s *TabSession) launchAgent(cmd terminal.AtCommand) {
 
 	agentName := strings.TrimSpace(cmd.Agent)
 	if agentName == "" {
-		agentName = strings.TrimSpace(server.DefaultAgent)
-	}
-	if agentName == "" && s.deps.Profiles != nil {
-		agentName = s.deps.Profiles.DefaultAgent
+		agentName = resolveDefaultAgent(server.DefaultAgent, s.deps.Paths.Dir, s.deps.Profiles)
 	}
 
 	agentCtx, agentCancel := context.WithCancel(s.tabCtx)
@@ -235,15 +260,42 @@ func (s *TabSession) launchAgent(cmd terminal.AtCommand) {
 	}
 	s.shellWrite(fmt.Sprintf("\r\n\x1b[38;2;59;130;246m[aish → @%s (%s)]\x1b[0m %s\r\n", resolved.ProfileName, modeName, cmd.Prompt))
 
+	sbPlan, sbErr := sandbox.Build(sandbox.Spec{
+		Level:       sandbox.Level(resolved.Sandbox),
+		ProfileName: resolved.ProfileName,
+		Command:     exe,
+		Args:        resolved.Args,
+		Dir:         s.Workspace.Dir(),
+		Env:         shellenv.Default.Env(resolved.Env),
+		ConfigDir:   s.deps.Paths.Dir,
+	})
+	if sbErr != nil {
+		_ = bridge.Close(context.Background())
+		agentCancel()
+		if cleanup != nil {
+			cleanup()
+		}
+		s.finishAgentWithError(i18n.T("agent.err.spawn", resolved.Command, sbErr))
+		return
+	}
+	for _, warn := range sbPlan.Warnings {
+		s.shellWrite("\x1b[33m[aish: " + warn + "]\x1b[0m\r\n")
+	}
+
 	ptySess, err := ptyx.Spawn(agentCtx, ptyx.SpawnOptions{
-		Command: exe,
-		Args:    resolved.Args,
-		Dir:     s.Workspace.Dir(),
-		Env:     shellenv.Default.Env(resolved.Env),
-		Cols:    cols,
-		Rows:    rows,
+		Command:     sbPlan.Command,
+		Args:        sbPlan.Args,
+		Dir:         s.Workspace.Dir(),
+		Env:         sbPlan.Env,
+		Cols:        cols,
+		Rows:        rows,
+		SysProcAttr: sbPlan.SysProcAttr,
+		PostStart:   sbPlan.PostStart,
 	})
 	if err != nil {
+		if sbPlan.Close != nil {
+			_ = sbPlan.Close()
+		}
 		_ = bridge.Close(context.Background())
 		agentCancel()
 		if cleanup != nil {
@@ -258,11 +310,12 @@ func (s *TabSession) launchAgent(cmd terminal.AtCommand) {
 	ag := &AgentSession{
 		Name: resolved.ProfileName,
 		cmd:  cmd, continuation: resolved.IsContinuation, startedAt: time.Now(),
-		Engine:  eng,
-		pty:     ptySess,
-		bridge:  bridge,
-		cancel:  agentCancel,
-		cleanup: cleanup,
+		Engine:       eng,
+		pty:          ptySess,
+		bridge:       bridge,
+		cancel:       agentCancel,
+		cleanup:      cleanup,
+		sandboxClose: sbPlan.Close,
 	}
 	eng.SetResponseWriter(func(b []byte) { _, _ = ptySess.Write(b) })
 

@@ -292,11 +292,11 @@ func TestImagePasteDefaultsFollowThePresetAndCustomProfilesAreOff(t *testing.T) 
 		}
 	}
 	custom := CLIProfile{Name: "mine", Command: "mine", Transport: MCPTransportHTTP}
-	if got := custom.EffectiveImagePaste(); got != ImagePasteNone {
-		t.Fatalf("custom profile: %q, want none", got)
-	}
-	custom.ImagePaste = ImagePastePath
 	if got := custom.EffectiveImagePaste(); got != ImagePastePath {
+		t.Fatalf("custom profile default: %q, want path", got)
+	}
+	custom.ImagePaste = ImagePasteNone
+	if got := custom.EffectiveImagePaste(); got != ImagePasteNone {
 		t.Fatalf("declared mode must win: %q", got)
 	}
 	override := CLIProfile{Name: "claude", Command: "claude", Transport: MCPTransportHTTP, ImagePaste: ImagePasteNone}
@@ -340,7 +340,227 @@ func TestImagePasteFieldRoundTripsThroughJSON(t *testing.T) {
 	if p, _ := back.Get("mine"); p.ImagePaste != ImagePastePath {
 		t.Fatalf("round trip lost the field: %+v", p)
 	}
-	if strings.Count(string(raw), "image_paste") != 1 {
-		t.Fatal("presets without the field must not write it")
+}
+
+func TestUniversalFallbackPreparesWorkspaceAndEnvOffline(t *testing.T) {
+	reg := DefaultProfileRegistry()
+	prof, err := reg.GetOrFallback("ia-ultra-hight")
+	if err != nil {
+		t.Fatalf("GetOrFallback failed: %v", err)
+	}
+	if prof.Command != "ia-ultra-hight" || prof.ConfigPath != "mcp.json" {
+		t.Fatalf("unexpected fallback profile: %+v", prof)
+	}
+
+	ws, err := NewTabWorkspace("tab-fallback")
+	if err != nil {
+		t.Fatalf("NewTabWorkspace failed: %v", err)
+	}
+	defer ws.Close()
+
+	prepared, err := ws.PrepareInvocation(reg, "ia-ultra-hight", WorkspaceContext{
+		ServerName: "prod-web",
+		ServerHost: "10.0.0.5",
+		ServerPort: 22,
+		ServerUser: "ops",
+		RemoteCWD:  "/var/log/nginx",
+		ReadOnly:   true,
+	}, InvocationParams{
+		Prompt:   "inspect nginx",
+		MCPURL:   "http://127.0.0.1:43210/mcp",
+		MCPToken: "tok-xyz",
+	})
+	if err != nil {
+		t.Fatalf("PrepareInvocation failed: %v", err)
+	}
+	if prepared.Command != "ia-ultra-hight" || len(prepared.Args) != 1 || prepared.Args[0] != "inspect nginx" {
+		t.Fatalf("unexpected invocation args: cmd=%q args=%v", prepared.Command, prepared.Args)
+	}
+	hasEnv := func(want string) bool {
+		for _, kv := range prepared.Env {
+			if kv == want {
+				return true
+			}
+		}
+		return false
+	}
+	if !hasEnv("AISH_MCP_URL=http://127.0.0.1:43210/mcp") || !hasEnv("AISH_MCP_TOKEN=tok-xyz") || !hasEnv("AISH_MODE=read-only") {
+		t.Fatalf("missing expected MCP env vars: %v", prepared.Env)
+	}
+	for _, doc := range []string{"AGENTS.md", "CLAUDE.md", "GEMINI.md", "mcp.json"} {
+		if _, err := os.Stat(filepath.Join(ws.Dir(), doc)); err != nil {
+			t.Fatalf("expected %s in tab workspace: %v", doc, err)
+		}
+	}
+
+	// Empty prompt on universal fallback must launch interactively with zero args.
+	interactive, err := reg.Resolve("ia-ultra-hight", InvocationParams{
+		Prompt:   "",
+		MCPURL:   "http://127.0.0.1:43210/mcp",
+		MCPToken: "tok-xyz",
+	})
+	if err != nil {
+		t.Fatalf("Resolve(empty prompt) failed: %v", err)
+	}
+	if len(interactive.Args) != 0 {
+		t.Fatalf("expected empty interactive args for fallback, got %v", interactive.Args)
+	}
+}
+
+func TestEnsureProfilesCreatesOnFirstRunAndPreservesUserEdits(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agents.json")
+	reg, err := EnsureProfiles(path)
+	if err != nil {
+		t.Fatalf("EnsureProfiles first run failed: %v", err)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatalf("agents.json must be created on disk: %v", err)
+	}
+	if err := reg.Upsert(CLIProfile{
+		Name:            "my-custom-ai",
+		Command:         "my-custom-ai",
+		MCPMode:         MCPModeEnvVars,
+		Args:            []string{"--ask", "{{prompt}}"},
+		EmptyPromptArgs: strSlicePtr("--repl"),
+		ImagePaste:      ImagePastePath,
+	}); err != nil {
+		t.Fatalf("Upsert custom profile failed: %v", err)
+	}
+	if err := SaveProfiles(path, reg); err != nil {
+		t.Fatalf("SaveProfiles failed: %v", err)
+	}
+
+	reloaded, err := EnsureProfiles(path)
+	if err != nil {
+		t.Fatalf("EnsureProfiles reload failed: %v", err)
+	}
+	p, ok := reloaded.Get("my-custom-ai")
+	if !ok || p.MCPMode != MCPModeEnvVars || p.EffectiveImagePaste() != ImagePastePath {
+		t.Fatalf("custom profile not preserved: ok=%v profile=%+v", ok, p)
+	}
+	resEmpty, err := reloaded.Resolve("my-custom-ai", InvocationParams{Prompt: "", MCPURL: "http://127.0.0.1:1/mcp", MCPToken: "t"})
+	if err != nil || len(resEmpty.Args) != 1 || resEmpty.Args[0] != "--repl" {
+		t.Fatalf("expected empty_prompt_args [--repl], got %v (err=%v)", resEmpty.Args, err)
+	}
+}
+
+func TestExternalJSONPerSessionKeysMultiTabAndConcurrency(t *testing.T) {
+	cfgPath := filepath.Join(t.TempDir(), "mcp_config.json")
+	seed := `{
+  "mcpServers": {
+    "user_custom": {"serverUrl": "https://user.example/mcp"},
+    "aish_session": {"serverUrl": "http://127.0.0.1:9999/stale"}
+  }
+}`
+	if err := writeFileAtomic(cfgPath, []byte(seed), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	key1, err := RegisterExternalMCPSession(cfgPath, "aish_session", "http://127.0.0.1:1111/mcp", "tok1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key2, err := RegisterExternalMCPSession(cfgPath, "aish_session", "http://127.0.0.1:2222/mcp", "tok2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if key1 == "" || key2 == "" || key1 == key2 {
+		t.Fatalf("expected distinct non-empty session keys, got %q and %q", key1, key2)
+	}
+
+	rawBoth, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	textBoth := string(rawBoth)
+	for _, want := range []string{key1, "http://127.0.0.1:1111/mcp", "Bearer tok1", key2, "http://127.0.0.1:2222/mcp", "Bearer tok2", "user_custom"} {
+		if !strings.Contains(textBoth, want) {
+			t.Fatalf("expected %q while both tabs active, got:\n%s", want, textBoth)
+		}
+	}
+	if strings.Contains(textBoth, `"aish_session":`) {
+		t.Fatalf("stale legacy aish_session should be removed on registration:\n%s", textBoth)
+	}
+
+	// First tab closes: its entry disappears, while second tab's URL/token and user_custom remain intact.
+	if err := UnregisterExternalMCPSession(cfgPath, key1); err != nil {
+		t.Fatal(err)
+	}
+	rawAfterFirst, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	textAfterFirst := string(rawAfterFirst)
+	if strings.Contains(textAfterFirst, key1) || strings.Contains(textAfterFirst, "tok1") {
+		t.Fatalf("first session %q should be removed after closing tab 1:\n%s", key1, textAfterFirst)
+	}
+	for _, want := range []string{key2, "http://127.0.0.1:2222/mcp", "Bearer tok2", "user_custom"} {
+		if !strings.Contains(textAfterFirst, want) {
+			t.Fatalf("second session %q must stay valid after tab 1 closes; missing %q in:\n%s", key2, want, textAfterFirst)
+		}
+	}
+
+	// Second tab closes: no aish session entries remain, user_custom stays preserved.
+	if err := UnregisterExternalMCPSession(cfgPath, key2); err != nil {
+		t.Fatal(err)
+	}
+	rawAfterLast, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	textAfterLast := string(rawAfterLast)
+	if strings.Contains(textAfterLast, "aish_session") {
+		t.Fatalf("expected zero aish_session entries after last tab closes:\n%s", textAfterLast)
+	}
+	if !strings.Contains(textAfterLast, "user_custom") {
+		t.Fatalf("expected user_custom preserved:\n%s", textAfterLast)
+	}
+}
+
+func TestSandboxFieldDefaultValidAndInvalidInProfilesAndFallback(t *testing.T) {
+	reg := DefaultProfileRegistry()
+	for _, name := range []string{"agy", "claude", "gemini", "codex", "opencode"} {
+		p, ok := reg.Get(name)
+		if !ok {
+			t.Fatalf("missing preset %q", name)
+		}
+		if got := p.EffectiveSandbox(); got != SandboxStrict {
+			t.Fatalf("%s: default EffectiveSandbox() = %q, want %q", name, got, SandboxStrict)
+		}
+	}
+	fb, err := reg.GetOrFallback("unlisted-cli")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fb.EffectiveSandbox(); got != SandboxStrict {
+		t.Fatalf("fallback default EffectiveSandbox() = %q, want %q", got, SandboxStrict)
+	}
+
+	for _, lvl := range []SandboxLevel{SandboxStrict, SandboxStandard, SandboxOff} {
+		raw := `{"default_agent":"claude","fallback":{"sandbox":"` + string(lvl) + `"},"profiles":[{"name":"claude","command":"claude","sandbox":"` + string(lvl) + `"}]}`
+		parsed, err := ParseProfilesJSON([]byte(raw))
+		if err != nil {
+			t.Fatalf("ParseProfilesJSON(sandbox=%q) failed: %v", lvl, err)
+		}
+		p, _ := parsed.Get("claude")
+		if p.EffectiveSandbox() != lvl {
+			t.Fatalf("profile EffectiveSandbox() = %q, want %q", p.EffectiveSandbox(), lvl)
+		}
+		fbProf, _ := parsed.GetOrFallback("my-bin")
+		if fbProf.EffectiveSandbox() != lvl {
+			t.Fatalf("fallback EffectiveSandbox() = %q, want %q", fbProf.EffectiveSandbox(), lvl)
+		}
+	}
+
+	// Invalid value on profile -> ErrInvalidProfile
+	badProfile := `{"default_agent":"claude","profiles":[{"name":"claude","command":"claude","sandbox":"paranoid"}]}`
+	if _, err := ParseProfilesJSON([]byte(badProfile)); !errors.Is(err, ErrInvalidProfile) {
+		t.Fatalf("expected ErrInvalidProfile for sandbox=paranoid on profile, got %v", err)
+	}
+
+	// Invalid value on fallback -> ErrInvalidProfile
+	badFallback := `{"default_agent":"claude","fallback":{"sandbox":"paranoid"},"profiles":[{"name":"claude","command":"claude"}]}`
+	if _, err := ParseProfilesJSON([]byte(badFallback)); !errors.Is(err, ErrInvalidProfile) {
+		t.Fatalf("expected ErrInvalidProfile for sandbox=paranoid on fallback, got %v", err)
 	}
 }

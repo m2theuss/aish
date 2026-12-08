@@ -285,6 +285,7 @@ func (b *Bridge) registerTools() {
 			return nil, sshx.ReadResult{}, err
 		}
 		b.record("sftp_read", fmt.Sprintf("%s (line %d, %d lines)", target, res.StartLine, res.LinesRead), "ok")
+		res.Content = wrapUntrusted("sftp_read:"+target, res.Content)
 		return nil, res, nil
 	})
 
@@ -299,6 +300,7 @@ func (b *Bridge) registerTools() {
 			return nil, sshx.ReadResult{}, err
 		}
 		b.record("sftp_tail", fmt.Sprintf("%s (%d lines)", target, res.LinesRead), "ok")
+		res.Content = wrapUntrusted("sftp_tail:"+target, res.Content)
 		return nil, res, nil
 	})
 
@@ -375,10 +377,10 @@ func (b *Bridge) registerTools() {
 			res, err := b.cfg.Remote.ExecWithSudo(ctx, execOpts, decision.SudoPassword)
 			if err != nil {
 				b.record("ssh_exec", cmd, "error")
-				return nil, res, err
+				return nil, wrapExecResult(res), err
 			}
 			b.record("ssh_exec", fmt.Sprintf("sudo: %s (exit=%d)", cmd, res.ExitCode), "ok")
-			return nil, res, nil
+			return nil, wrapExecResult(res), nil
 		}
 
 		if !b.cfg.Safety.IsWriteAllowed() && !IsDiagnosticAllowlisted(cmd) {
@@ -395,11 +397,17 @@ func (b *Bridge) registerTools() {
 		res, err := b.cfg.Remote.Exec(ctx, execOpts)
 		if err != nil {
 			b.record("ssh_exec", cmd, "error")
-			return nil, res, err
+			return nil, wrapExecResult(res), err
 		}
 		b.record("ssh_exec", fmt.Sprintf("%s (exit=%d)", cmd, res.ExitCode), "ok")
-		return nil, res, nil
+		return nil, wrapExecResult(res), nil
 	})
+}
+
+func wrapExecResult(res sshx.ExecResult) sshx.ExecResult {
+	res.Stdout = wrapUntrusted("ssh_exec:stdout", res.Stdout)
+	res.Stderr = wrapUntrusted("ssh_exec:stderr", res.Stderr)
+	return res
 }
 
 func generateBearerToken() (string, error) {

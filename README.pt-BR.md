@@ -12,7 +12,7 @@
 - **Zero footprint remoto:** apenas SSH e SFTP padrão, em uma única conexão; nada é instalado no servidor.
 - **Cofre nativo do SO:** senhas ficam no Win32 Credential Manager ou no Secret Service (Linux); `servers.json` guarda só metadados.
 - **Sessões de agente:** `@<agente>` abre um agente interativo, `Suspender` libera a aba mantendo a conexão SSH e o agente, um seletor de sessões no canto da aba retoma ou encerra cada sessão e `Ctrl+C` duas vezes encerra um agente que não responde. Veja [uso](docs/pt-BR/uso.md).
-- **Gatilho `@`:** `@<agente> <pedido>` no início da linha executa o agente CLI local em um PTY, na mesma aba, e volta ao prompt SSH ao terminar.
+- **Gatilho `@` e catálogo `agents.json` agnóstico:** na primeira abertura, o `aish` gera `<ConfigDir>/agents.json` editável (`args`, `continue_args`, `empty_prompt_args`, `env`, `mcp_mode`: `workspace_file`/`env_vars`/`external_json`, `image_paste`, `extra_paths` e bloco `fallback`). Qualquer binário no `PATH` chamado via `@<cli>` funciona direto no PTY da aba com workspace efêmero, variáveis `AISH_*` e colagem de imagem no workspace.
 - **Ponte MCP efêmera:** servidor MCP em memória (`127.0.0.1` + token Bearer) e workspace temporário por aba com `CLAUDE.md`, `GEMINI.md` e `AGENTS.md`.
 
 ## Modos de segurança
@@ -30,7 +30,22 @@ Pacotes em `internal/`: `config`, `vault`, `sshx`, `terminal`, `ptyx`, `mcpbridg
 
 ## Build e testes
 
-Go `1.25.1+`. O build do Linux exige `CGO_ENABLED=1` e pacotes de sistema; o do Windows não precisa de toolchain C. Comandos exatos, nomes de pacotes, o ícone e os testes estão em [docs/pt-BR/build.md](docs/pt-BR/build.md).
+Go `1.25.1+`. Scripts nativos de build rápido estão incluídos na raiz (sem ferramentas externas no Windows):
+
+- **Windows 10/11 (PowerShell / CMD, `CGO_ENABLED=0`):**
+  ```powershell
+  .\build.bat              # executa go vet, go test -count=1 ./..., embute o ícone (.syso), valida no .exe e gera dist/aish-windows-amd64.exe + aish.exe
+  .\build.bat -SkipTests   # build rápido (roda go vet e embute o ícone, pulando os testes)
+  # Ou diretamente:
+  powershell -ExecutionPolicy Bypass -File scripts/build.ps1 -SkipTests
+  ```
+- **Linux (X11 / Wayland, `CGO_ENABLED=1`):**
+  ```bash
+  ./build.sh               # valida deps Gio via pkg-config, roda go vet + go test -count=1 ./..., gera dist/aish-linux-$(uname -m)
+  ./build.sh --skip-tests  # build rápido sem rodar os testes
+  ```
+
+O binário portátil Linux define `_NET_WM_ICON` no X11 e sincroniza silenciosamente `~/.local/share/applications/aish.desktop` + ícones `hicolor` ao abrir, exibindo a logo na barra de tarefas ao dar dois cliques mesmo sem instalação prévia. Detalhes de pacotes de sistema e `packaging/build.sh` estão em [docs/pt-BR/build.md](docs/pt-BR/build.md).
 
 ## Status
 

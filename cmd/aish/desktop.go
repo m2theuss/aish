@@ -127,3 +127,52 @@ func installDesktop() error {
 	fmt.Println("If the icon does not update, log out and back in, or restart the shell.")
 	return nil
 }
+
+// ensureDesktopTo installs or refreshes the user-local desktop launcher and icons only when missing
+// or pointing at a different executable path, making startup portable launches idempotent.
+func ensureDesktopTo(home, exe string, logoPNG []byte, run commandRunner) (bool, error) {
+	if home == "" || exe == "" {
+		return false, nil
+	}
+	share := filepath.Join(home, ".local", "share")
+	desktopPath := filepath.Join(share, "applications", ui.AppID+".desktop")
+	expectedDesktop := desktopEntry(exe)
+
+	if cur, err := os.ReadFile(desktopPath); err == nil && string(cur) == expectedDesktop {
+		allIconsPresent := true
+		for _, sz := range []int{16, 256} {
+			p := filepath.Join(share, "icons", "hicolor", fmt.Sprintf("%dx%d", sz, sz), "apps", ui.AppID+".png")
+			if st, err := os.Stat(p); err != nil || !st.Mode().IsRegular() || st.Size() == 0 {
+				allIconsPresent = false
+				break
+			}
+		}
+		if allIconsPresent {
+			return false, nil
+		}
+	}
+
+	if _, _, err := installDesktopTo(home, exe, logoPNG, run); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ensureDesktopInstalled registers the portable Linux launcher quietly if missing or stale.
+func ensureDesktopInstalled() {
+	if runtime.GOOS != "linux" {
+		return
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		return
+	}
+	if resolved, err := filepath.EvalSymlinks(exe); err == nil {
+		exe = resolved
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return
+	}
+	_, _ = ensureDesktopTo(home, exe, ui.LogoPNG(), execRunner)
+}

@@ -23,12 +23,6 @@ var (
 	testJPEG = append([]byte{0xFF, 0xD8, 0xFF, 0xE0}, []byte("fake-jpeg-body")...)
 )
 
-type noImageReader struct{}
-
-func (noImageReader) Image(context.Context) (clipimage.Image, error) {
-	return clipimage.Image{}, clipimage.ErrNoImage
-}
-
 type fakeImageReader struct {
 	img   clipimage.Image
 	err   error

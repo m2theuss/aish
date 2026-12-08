@@ -42,25 +42,37 @@ type Resolver struct {
 	// ProcessPath overrides the process PATH (tests); empty uses os.Getenv("PATH").
 	ProcessPath *string
 
-	once sync.Once
-	path string
+	mu        sync.Mutex
+	extraDirs []string
+	computed  bool
+	path      string
 }
 
 // Default is the process-wide resolver.
 var Default = &Resolver{}
 
-// CommonDirs lists install locations searched after the process and login-shell PATH.
+// SetExtraDirs configures optional declarative search directories (e.g. from agents.json extra_paths),
+// expanding leading "~" and environment variables, and invalidates any cached PATH.
+func (r *Resolver) SetExtraDirs(dirs []string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.extraDirs = append([]string(nil), dirs...)
+	r.computed = false
+	r.path = ""
+}
+
+// CommonDirs lists vendor-neutral install locations searched after process, login-shell, and extra_paths.
 func CommonDirs(home string) []string {
 	if runtime.GOOS == "windows" {
 		var dirs []string
 		if v := os.Getenv("LOCALAPPDATA"); v != "" {
-			dirs = append(dirs, filepath.Join(v, "Programs", "claude"), filepath.Join(v, "Microsoft", "WindowsApps"))
+			dirs = append(dirs, filepath.Join(v, "Microsoft", "WindowsApps"))
 		}
 		if v := os.Getenv("APPDATA"); v != "" {
 			dirs = append(dirs, filepath.Join(v, "npm"))
 		}
 		if home != "" {
-			dirs = append(dirs, filepath.Join(home, ".local", "bin"), filepath.Join(home, ".claude", "local"), filepath.Join(home, "go", "bin"))
+			dirs = append(dirs, filepath.Join(home, ".local", "bin"), filepath.Join(home, "go", "bin"))
 		}
 		return dirs
 	}
@@ -68,7 +80,6 @@ func CommonDirs(home string) []string {
 	if home != "" {
 		dirs = append(dirs,
 			filepath.Join(home, ".local", "bin"),
-			filepath.Join(home, ".claude", "local"),
 			filepath.Join(home, ".npm-global", "bin"),
 			filepath.Join(home, ".bun", "bin"),
 			filepath.Join(home, "go", "bin"),
@@ -76,6 +87,22 @@ func CommonDirs(home string) []string {
 		)
 	}
 	return append(dirs, "/usr/local/bin", "/opt/homebrew/bin", "/usr/bin", "/bin", "/snap/bin")
+}
+
+func expandExtraDir(dir, home string) string {
+	d := strings.TrimSpace(os.ExpandEnv(dir))
+	if d == "" {
+		return ""
+	}
+	if d == "~" {
+		return home
+	}
+	if strings.HasPrefix(d, "~/") || strings.HasPrefix(d, `~\`) {
+		if home != "" {
+			return filepath.Join(home, filepath.FromSlash(d[2:]))
+		}
+	}
+	return filepath.Clean(filepath.FromSlash(d))
 }
 
 func (r *Resolver) home() string {
@@ -86,28 +113,46 @@ func (r *Resolver) home() string {
 	return h
 }
 
-// Path returns the extended PATH (process, login shell, common dirs), de-duplicated and cached.
+// Path returns the extended PATH (process, login shell, extra dirs, common dirs), de-duplicated and cached.
 func (r *Resolver) Path() string {
-	r.once.Do(func() {
-		var parts []string
-		if r.ProcessPath != nil {
-			parts = append(parts, filepath.SplitList(*r.ProcessPath)...)
-		} else {
-			parts = append(parts, filepath.SplitList(os.Getenv("PATH"))...)
+	r.mu.Lock()
+	if r.computed {
+		p := r.path
+		r.mu.Unlock()
+		return p
+	}
+	extra := append([]string(nil), r.extraDirs...)
+	r.mu.Unlock()
+
+	var parts []string
+	if r.ProcessPath != nil {
+		parts = append(parts, filepath.SplitList(*r.ProcessPath)...)
+	} else {
+		parts = append(parts, filepath.SplitList(os.Getenv("PATH"))...)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), loginShellTimeout)
+	defer cancel()
+	fn := r.LoginPath
+	if fn == nil {
+		fn = loginShellPath
+	}
+	if lp, err := fn(ctx); err == nil {
+		parts = append(parts, filepath.SplitList(lp)...)
+	}
+	home := r.home()
+	for _, d := range extra {
+		if expanded := expandExtraDir(d, home); expanded != "" {
+			parts = append(parts, expanded)
 		}
-		ctx, cancel := context.WithTimeout(context.Background(), loginShellTimeout)
-		defer cancel()
-		fn := r.LoginPath
-		if fn == nil {
-			fn = loginShellPath
-		}
-		if lp, err := fn(ctx); err == nil {
-			parts = append(parts, filepath.SplitList(lp)...)
-		}
-		parts = append(parts, CommonDirs(r.home())...)
-		r.path = strings.Join(dedupe(parts), string(os.PathListSeparator))
-	})
-	return r.path
+	}
+	parts = append(parts, CommonDirs(home)...)
+	resolved := strings.Join(dedupe(parts), string(os.PathListSeparator))
+
+	r.mu.Lock()
+	r.path = resolved
+	r.computed = true
+	r.mu.Unlock()
+	return resolved
 }
 
 // LookPath returns the absolute path of name, searching the extended PATH. Names with a path separator

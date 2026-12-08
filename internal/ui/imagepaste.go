@@ -88,9 +88,11 @@ func (s *TabSession) deliverImage(img clipimage.Image) {
 	if fg != nil {
 		name = fg.DisplayName
 		if s.deps.Profiles != nil {
-			if p, ok := s.deps.Profiles.Get(fg.Name); ok {
+			if p, err := s.deps.Profiles.GetOrFallback(fg.Name); err == nil {
 				mode = p.EffectiveImagePaste()
 			}
+		} else {
+			mode = config.UniversalFallbackProfile(fg.Name).EffectiveImagePaste()
 		}
 	}
 	s.mu.Unlock()
