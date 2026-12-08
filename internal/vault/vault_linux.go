@@ -10,15 +10,15 @@ import (
 )
 
 const (
-	secretServiceDest       = "org.freedesktop.secrets"
-	secretServicePath       = dbus.ObjectPath("/org/freedesktop/secrets")
-	defaultCollectionPath   = dbus.ObjectPath("/org/freedesktop/secrets/aliases/default")
-	secretServiceIface      = "org.freedesktop.Secret.Service"
-	secretCollectionIface   = "org.freedesktop.Secret.Collection"
-	secretItemIface         = "org.freedesktop.Secret.Item"
-	secretSessionIface      = "org.freedesktop.Secret.Session"
-	secretPromptIface       = "org.freedesktop.Secret.Prompt"
-	promptUnlockTimeout     = 30 * time.Second
+	secretServiceDest     = "org.freedesktop.secrets"
+	secretServicePath     = dbus.ObjectPath("/org/freedesktop/secrets")
+	defaultCollectionPath = dbus.ObjectPath("/org/freedesktop/secrets/aliases/default")
+	secretServiceIface    = "org.freedesktop.Secret.Service"
+	secretCollectionIface = "org.freedesktop.Secret.Collection"
+	secretItemIface       = "org.freedesktop.Secret.Item"
+	secretSessionIface    = "org.freedesktop.Secret.Session"
+	secretPromptIface     = "org.freedesktop.Secret.Prompt"
+	promptUnlockTimeout   = 30 * time.Second
 )
 
 // dbusSecret matches the D-Bus Secret struct (oayays) defined by org.freedesktop.secrets.

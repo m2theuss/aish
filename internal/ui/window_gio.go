@@ -34,6 +34,8 @@ func RunMainLoop(a *App, autoExitAfter time.Duration) {
 
 // Run creates the native OS window and executes the Gio frame loop until closed.
 func (a *App) Run(autoExitAfter time.Duration) error {
+	// Application id: Wayland app_id and X11 class, matches StartupWMClass in aish.desktop.
+	app.ID = AppID
 	w := new(app.Window)
 	w.Option(
 		app.Title("aish"),
@@ -53,10 +55,8 @@ func (a *App) Run(autoExitAfter time.Duration) error {
 	var ops op.Ops
 	for {
 		switch e := w.Event().(type) {
-		case app.Win32ViewEvent:
-			if e.Valid() {
-				applyDarkTitleBar(e.HWND)
-			}
+		case app.ViewEvent:
+			handleViewEvent(e)
 		case app.DestroyEvent:
 			a.CloseAllTabs()
 			return e.Err

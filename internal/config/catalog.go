@@ -27,6 +27,8 @@ type AuthMethod string
 const (
 	AuthPassword   AuthMethod = "password"
 	AuthPrivateKey AuthMethod = "private_key"
+	// AuthSystemKeys uses ssh-agent and the default ~/.ssh keys; no secret is stored.
+	AuthSystemKeys AuthMethod = "system_keys"
 )
 
 var (
@@ -54,8 +56,10 @@ type ServerEntry struct {
 	AuthMethod    AuthMethod `json:"auth_method"`
 	CredentialRef string     `json:"credential_ref"`
 	DefaultAgent  string     `json:"default_agent,omitempty"`
-	CreatedAt     time.Time  `json:"created_at"`
-	UpdatedAt     time.Time  `json:"updated_at"`
+	// KeyPath is an optional private key file tried in addition to the default keys (system keys method).
+	KeyPath   string    `json:"key_path,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	UpdatedAt time.Time `json:"updated_at"`
 }
 
 type catalogPayload struct {
@@ -298,11 +302,15 @@ func (e ServerEntry) Validate() error {
 	}
 	switch e.AuthMethod {
 	case AuthPassword, AuthPrivateKey:
+		if !IsValidCredentialRef(e.CredentialRef) {
+			return ErrInvalidCredentialRef
+		}
+	case AuthSystemKeys:
+		if e.CredentialRef != "" && !IsValidCredentialRef(e.CredentialRef) {
+			return ErrInvalidCredentialRef
+		}
 	default:
 		return fmt.Errorf("%w: unsupported auth_method %q", ErrInvalidServer, e.AuthMethod)
-	}
-	if !IsValidCredentialRef(e.CredentialRef) {
-		return ErrInvalidCredentialRef
 	}
 	if e.DefaultAgent != "" && strings.ContainsAny(e.DefaultAgent, " \t\r\n") {
 		return fmt.Errorf("%w: invalid default_agent %q", ErrInvalidServer, e.DefaultAgent)
@@ -322,6 +330,7 @@ func normalizeServerEntry(e ServerEntry) ServerEntry {
 	e.Username = strings.TrimSpace(e.Username)
 	e.CredentialRef = strings.TrimSpace(e.CredentialRef)
 	e.DefaultAgent = strings.TrimSpace(e.DefaultAgent)
+	e.KeyPath = strings.TrimSpace(e.KeyPath)
 	if strings.TrimSpace(e.Color) == "" {
 		e.Color = DefaultServerColor
 	} else {

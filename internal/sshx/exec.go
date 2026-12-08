@@ -27,14 +27,14 @@ type ExecOptions struct {
 
 // ExecResult captures bounded stdout/stderr, exit status, and head+tail truncation metadata.
 type ExecResult struct {
-	Command       string `json:"command"`
-	Stdout        string `json:"stdout"`
-	Stderr        string `json:"stderr"`
-	ExitCode      int    `json:"exit_code"`
-	Truncated     bool   `json:"truncated"`
-	OmittedBytes  int64  `json:"omitted_bytes"`
-	TimedOut      bool   `json:"timed_out,omitempty"`
-	DurationMillis int64 `json:"duration_ms"`
+	Command        string `json:"command"`
+	Stdout         string `json:"stdout"`
+	Stderr         string `json:"stderr"`
+	ExitCode       int    `json:"exit_code"`
+	Truncated      bool   `json:"truncated"`
+	OmittedBytes   int64  `json:"omitted_bytes"`
+	TimedOut       bool   `json:"timed_out,omitempty"`
+	DurationMillis int64  `json:"duration_ms"`
 }
 
 // Exec runs Command on an isolated SSH exec channel (no PTY) with timeout and head+tail truncation.

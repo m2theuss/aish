@@ -16,8 +16,8 @@ const (
 )
 
 var (
-	modDwmapi               = windows.NewLazySystemDLL("dwmapi.dll")
-	procDwmSetWindowAttrib  = modDwmapi.NewProc("DwmSetWindowAttribute")
+	modDwmapi              = windows.NewLazySystemDLL("dwmapi.dll")
+	procDwmSetWindowAttrib = modDwmapi.NewProc("DwmSetWindowAttribute")
 )
 
 func applyDarkTitleBar(hwnd uintptr) {

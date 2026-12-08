@@ -251,3 +251,28 @@ func TestProfileValidationAndGeminiHTTPUrlConfigRendering(t *testing.T) {
 		t.Fatalf("invalid rendered stdio config json: %v", err)
 	}
 }
+
+func TestResolveWithoutPromptOmitsPromptArgs(t *testing.T) {
+	reg := DefaultProfileRegistry()
+	for _, name := range []string{"agy", "claude", "gemini", "codex", "opencode"} {
+		res, err := reg.Resolve(name, InvocationParams{Prompt: "", MCPURL: "http://127.0.0.1:1/mcp", MCPToken: "t", MCPConfigPath: "/tmp/x.json"})
+		if err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		for i, a := range res.Args {
+			if a == "" || a == "{{prompt}}" {
+				t.Fatalf("%s: empty or placeholder arg at %d: %q", name, i, res.Args)
+			}
+			if (a == "-i" || a == "--prompt") && i == len(res.Args)-1 {
+				t.Fatalf("%s: dangling prompt flag: %q", name, res.Args)
+			}
+		}
+		withPrompt, err := reg.Resolve(name, InvocationParams{Prompt: "oi", MCPURL: "http://127.0.0.1:1/mcp", MCPToken: "t", MCPConfigPath: "/tmp/x.json"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(withPrompt.Args) <= len(res.Args) {
+			t.Fatalf("%s: prompt invocation should have more args: %q vs %q", name, withPrompt.Args, res.Args)
+		}
+	}
+}

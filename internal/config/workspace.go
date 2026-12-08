@@ -99,6 +99,13 @@ func (w *TabWorkspace) MarkInvoked(agentName string) bool {
 	return count > 0
 }
 
+// ResetInvoked forgets earlier invocations of agentName, so the next launch starts a fresh conversation.
+func (w *TabWorkspace) ResetInvoked(agentName string) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	delete(w.invocations, strings.ToLower(strings.TrimSpace(agentName)))
+}
+
 // IsContinuation reports whether agentName has already been invoked at least once in this tab workspace.
 func (w *TabWorkspace) IsContinuation(agentName string) bool {
 	w.mu.Lock()

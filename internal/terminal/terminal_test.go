@@ -3,6 +3,8 @@ package terminal
 import (
 	"fmt"
 	"image/color"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -135,8 +137,9 @@ func TestParseAtCommandVariants(t *testing.T) {
 		{"@GEMINI   checa a porta 443  ", true, "gemini", "checa a porta 443"},
 		{"@", false, "", ""},
 		{"@   ", false, "", ""},
-		{"@claude", false, "", ""},
-		{"@claude   ", false, "", ""},
+		{"@claude", true, "claude", ""},
+		{"@claude   ", true, "claude", ""},
+		{"@/etc/passwd", false, "", ""},
 		{"ls -la", false, "", ""},
 	}
 	for _, tc := range cases {
@@ -301,5 +304,111 @@ func TestEngineForwardsDSRReplyToResponseWriter(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatalf("no DSR reply after cursor movement")
+	}
+}
+
+// The @ trigger must not depend on UI language: the terminal package cannot import i18n.
+func TestTriggerIndependentOfUILanguage(t *testing.T) {
+	files, _ := filepath.Glob("*.go")
+	for _, f := range files {
+		if strings.HasSuffix(f, "_test.go") {
+			continue
+		}
+		b, _ := os.ReadFile(f)
+		if strings.Contains(string(b), "internal/i18n") {
+			t.Errorf("%s imports i18n", f)
+		}
+	}
+}
+
+func TestAtAgentWithoutPromptInvokesInteractive(t *testing.T) {
+	eng := NewEngine(80, 24, 100)
+	defer eng.Close()
+	r := NewInputRouter(eng)
+	for _, ch := range "@claude" {
+		r.HandleKey(KeyEvent{Kind: KeyRune, Rune: ch})
+	}
+	act := r.HandleKey(KeyEvent{Kind: KeyEnter})
+	if act.Kind != ActionInvokeAI || act.Command.Agent != "claude" || act.Command.Prompt != "" {
+		t.Fatalf("unexpected action: %+v", act)
+	}
+	if r.Mode() != ModeAgentPTYAttached {
+		t.Fatal("agent should be attached")
+	}
+}
+
+func TestBareAtStaysInComposeAndSuggestions(t *testing.T) {
+	eng := NewEngine(80, 24, 100)
+	defer eng.Close()
+	r := NewInputRouter(eng)
+	r.SetAgentNames(func() []string { return []string{"alpha", "beta"} })
+	r.HandleKey(KeyEvent{Kind: KeyRune, Rune: '@'})
+	act := r.HandleKey(KeyEvent{Kind: KeyEnter})
+	if act.Kind != ActionUpdateCompose || act.Validation != ValidationNeedAgentOrPrompt || !r.ComposeState().Active {
+		t.Fatalf("bare @ must stay composing: %+v", act)
+	}
+	if got := AgentSuggestions("@", []string{"alpha", "beta"}); len(got) != 2 {
+		t.Fatalf("suggestions for @: %v", got)
+	}
+	if got := AgentSuggestions("@be", []string{"alpha", "beta"}); len(got) != 1 || got[0] != "beta" {
+		t.Fatalf("suggestions for @be: %v", got)
+	}
+	if AgentSuggestions("@beta x", []string{"beta"}) != nil {
+		t.Fatal("no suggestions once a space was typed")
+	}
+	r.HandleKey(KeyEvent{Kind: KeyRune, Rune: 'a'})
+	r.HandleKey(KeyEvent{Kind: KeyTab})
+	if r.ComposeState().Text != "@alpha " {
+		t.Fatalf("tab completion: %q", r.ComposeState().Text)
+	}
+}
+
+func TestTriggerWorksAgainAfterAgentStoppedOrSuspended(t *testing.T) {
+	for _, leave := range []string{"exit", "detach"} {
+		eng := NewEngine(80, 24, 100)
+		r := NewInputRouter(eng)
+		for _, ch := range "@claude hi" {
+			r.HandleKey(KeyEvent{Kind: KeyRune, Rune: ch})
+		}
+		r.HandleKey(KeyEvent{Kind: KeyEnter})
+		if leave == "exit" {
+			r.OnAgentExited()
+		} else {
+			r.DetachAgent()
+		}
+		if r.Mode() != ModeSSHPassThrough {
+			t.Fatalf("%s: mode %v", leave, r.Mode())
+		}
+		if a := r.HandleKey(KeyEvent{Kind: KeyRune, Rune: '@'}); a.Kind != ActionUpdateCompose || !r.ComposeState().Active {
+			t.Fatalf("%s: @ must open compose again: %+v", leave, a)
+		}
+		eng.Close()
+	}
+}
+
+func TestCtrlCEscalatesOnSecondPressWithinWindow(t *testing.T) {
+	eng := NewEngine(80, 24, 100)
+	defer eng.Close()
+	r := NewInputRouter(eng)
+	now := time.Unix(1000, 0)
+	r.SetClock(func() time.Time { return now })
+	r.AttachAgent()
+
+	first := r.HandleKey(KeyEvent{Kind: KeyCtrlC})
+	if first.Kind != ActionSendPTY || len(first.Bytes) != 1 || first.Bytes[0] != 0x03 {
+		t.Fatalf("first Ctrl+C must go to the agent: %+v", first)
+	}
+	now = now.Add(500 * time.Millisecond)
+	if second := r.HandleKey(KeyEvent{Kind: KeyCtrlC}); second.Kind != ActionEscalateAgent {
+		t.Fatalf("second Ctrl+C within window must escalate: %+v", second)
+	}
+	// Outside the window it is forwarded again.
+	now = now.Add(5 * time.Second)
+	if a := r.HandleKey(KeyEvent{Kind: KeyCtrlC}); a.Kind != ActionSendPTY {
+		t.Fatalf("Ctrl+C after window must be forwarded: %+v", a)
+	}
+	now = now.Add(5 * time.Second)
+	if a := r.HandleKey(KeyEvent{Kind: KeyCtrlC}); a.Kind != ActionSendPTY {
+		t.Fatalf("spaced Ctrl+C must not escalate: %+v", a)
 	}
 }

@@ -28,11 +28,16 @@ var (
 
 // ConnectConfig specifies target endpoint, credentials, TOFU handler, and keepalive settings.
 type ConnectConfig struct {
-	Host              string
-	Port              int
-	Username          string
-	Secret            vault.Secret
-	KnownHostsPath    string
+	Host           string
+	Port           int
+	Username       string
+	Secret         vault.Secret
+	KnownHostsPath string
+	// UseSystemKeys enables ssh-agent and ~/.ssh default keys; implied when Secret.Kind is empty.
+	UseSystemKeys bool
+	// KeyPath is an optional extra private key file for the system keys method.
+	KeyPath           string
+	HomeDir           string // Optional override of the home directory (tests).
 	HostKeyConfirm    HostKeyConfirmFunc
 	HostKeyCallback   ssh.HostKeyCallback // Optional override primarily for tests.
 	ConnectTimeout    time.Duration
@@ -66,13 +71,27 @@ func Connect(ctx context.Context, cfg ConnectConfig) (*Client, error) {
 	if strings.TrimSpace(cfg.Username) == "" {
 		return nil, fmt.Errorf("ssh username cannot be empty")
 	}
-	if err := cfg.Secret.Validate(); err != nil {
-		return nil, fmt.Errorf("validate ssh secret: %w", err)
+	var (
+		authMethods []ssh.AuthMethod
+		sysSrc      SystemKeySource
+		useSystem   = cfg.UseSystemKeys || cfg.Secret.Kind == ""
+	)
+	if cfg.Secret.Kind != "" {
+		if err := cfg.Secret.Validate(); err != nil {
+			return nil, fmt.Errorf("validate ssh secret: %w", err)
+		}
+		m, err := buildAuthMethods(cfg.Secret)
+		if err != nil {
+			return nil, err
+		}
+		authMethods = m
 	}
-
-	authMethods, err := buildAuthMethods(cfg.Secret)
-	if err != nil {
-		return nil, err
+	if useSystem {
+		sysSrc = BuildSystemAuth(cfg.HomeDir, cfg.KeyPath)
+		authMethods = append(authMethods, sysSrc.Methods...)
+	}
+	if len(authMethods) == 0 {
+		return nil, &AuthError{Skipped: sysSrc.Skipped}
 	}
 
 	hostKeyCB := cfg.HostKeyCallback
@@ -107,6 +126,13 @@ func Connect(ctx context.Context, cfg ConnectConfig) (*Client, error) {
 		_ = conn.Close()
 		if errors.Is(err, ErrHostKeyMismatch) || errors.Is(err, ErrHostKeyUnknown) {
 			return nil, err
+		}
+		if strings.Contains(err.Error(), "unable to authenticate") {
+			tried := append([]string{}, sysSrc.Tried...)
+			if cfg.Secret.Kind != "" {
+				tried = append([]string{string(cfg.Secret.Kind)}, tried...)
+			}
+			return nil, &AuthError{Tried: tried, Skipped: sysSrc.Skipped, Cause: err}
 		}
 		return nil, fmt.Errorf("ssh handshake %s: %w", addr, err)
 	}

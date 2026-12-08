@@ -2,7 +2,9 @@ package ui
 
 import (
 	"fmt"
+	"github.com/matheusmota/aish/internal/i18n"
 	"image"
+	"image/color"
 	"strconv"
 	"strings"
 	"time"
@@ -36,6 +38,8 @@ type tabUI struct {
 	closeBtn     widget.Clickable
 	safetyBtn    widget.Clickable
 	stopAgentBtn widget.Clickable
+	suspendBtn   widget.Clickable
+	chips        map[int]*agentChip
 	reconnectBtn widget.Clickable
 	approveBtn   widget.Clickable
 	denyBtn      widget.Clickable
@@ -70,11 +74,17 @@ type App struct {
 	tabCounter int
 
 	serverModal ServerModal
+	ctx         serverActions
+	langBtn     widget.Clickable
+	zoomTag     bool
+	about       aboutDialog
+	aboutBtn    widget.Clickable
 	tofuModal   TOFUModal
 }
 
 // NewApp constructs a ready-to-run Gio desktop application instance.
 func NewApp(paths config.AppPaths, catalog *config.CatalogStore, profiles *config.ProfileRegistry, v vault.Vault) *App {
+	i18n.Set(i18n.LoadPreference(paths.Dir))
 	logoOp, hasLogo := LoadEmbeddedLogo()
 	a := &App{
 		fonts:       LoadEmbeddedFonts(),
@@ -156,11 +166,15 @@ func (a *App) Layout(gtx layout.Context) layout.Dimensions {
 	full := gtx.Constraints.Max
 	fillRect(gtx.Ops, image.Rectangle{Max: full}, colBgTerminal)
 
+	// One zoom for the whole interface, driven by Ctrl plus, Ctrl minus, Ctrl 0 and Ctrl plus scroll.
+	a.handleZoomInput(gtx)
+	gtx.Metric = zoomMetric(gtx.Metric)
+
 	var activeTOFU *PendingTOFU
 	if a.activeTab >= 0 && a.activeTab < len(a.tabs) {
 		_, _, _, _, activeTOFU, _ = a.tabs[a.activeTab].session.StatusSnapshot()
 	}
-	modalOpen := a.serverModal.Visible || activeTOFU != nil
+	modalOpen := a.serverModal.Visible || activeTOFU != nil || a.ctx.active() || a.about.Visible
 
 	// Main workspace layout: Top Tab Bar + [Collapsible Sidebar | Active Session Area]
 	layout.Flex{Axis: layout.Vertical}.Layout(gtx,
@@ -183,7 +197,11 @@ func (a *App) Layout(gtx layout.Context) layout.Dimensions {
 	)
 
 	// Foreground modals (TOFU prompt or Add/Edit Server)
-	if activeTOFU != nil {
+	if a.about.Visible {
+		a.layoutAbout(gtx)
+	} else if a.ctx.active() {
+		a.layoutServerActions(gtx)
+	} else if activeTOFU != nil {
 		a.tofuModal.Layout(gtx, a.fonts, activeTOFU)
 	} else if a.serverModal.Visible {
 		a.serverModal.Layout(gtx, a.fonts, a.catalog, a.vault, func(saved config.ServerEntry) {
@@ -234,7 +252,7 @@ func (a *App) layoutTopTabBar(gtx layout.Context) layout.Dimensions {
 		btnW := gtx.Dp(unit.Dp(34))
 		btnH := barH - 1
 		return layout.Inset{Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return a.sidebarToggleBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+			return clickable(gtx, &a.sidebarToggleBtn, func(gtx layout.Context) layout.Dimensions {
 				bg := colBgTabIdle
 				if a.sidebarToggleBtn.Hovered() {
 					bg = colBgHover
@@ -260,69 +278,52 @@ func (a *App) layoutTopTabBar(gtx layout.Context) layout.Dimensions {
 		srvColor := parseHexColor(tu.session.Server.Color)
 		state, _, agentRunning, activeAgent, _, _ := tu.session.StatusSnapshot()
 
+		tabTitle := tu.session.Server.Name
+		if agentRunning && activeAgent != "" {
+			tabTitle += " · @" + activeAgent
+		} else if state == SessionConnecting {
+			tabTitle += " …"
+		} else if state == SessionDisconnected || state == SessionError {
+			tabTitle += " !"
+		}
 		children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			bg := colBgTabIdle
-			fg := colTextMuted
-			if isActive {
-				bg = colBgTabActive
-				fg = colTextPrimary
-			} else if tu.selectBtn.Hovered() {
-				bg = colBgHover
-			}
-
-			tabTitle := tu.session.Server.Name
-			if agentRunning && activeAgent != "" {
-				tabTitle += " · @" + activeAgent
-			} else if state == SessionConnecting {
-				tabTitle += " …"
-			} else if state == SessionDisconnected || state == SessionError {
-				tabTitle += " !"
-			}
-
-			macro := op.Record(gtx.Ops)
-			dims := layout.Inset{Left: unit.Dp(10), Right: unit.Dp(6), Top: unit.Dp(7), Bottom: unit.Dp(7)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return tu.selectBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
-								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									sq := gtx.Dp(unit.Dp(9))
-									fillRect(gtx.Ops, image.Rect(0, 0, sq, sq), srvColor)
-									return layout.Dimensions{Size: image.Pt(sq+gtx.Dp(unit.Dp(7)), sq)}
-								}),
-								layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-									return drawLabel(gtx, a.fonts, a.fonts.UI, unit.Sp(12), fg, tabTitle, 1)
-								}),
-							)
-						})
-					}),
-					layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-						return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-							closeFg := colTextDim
-							if tu.closeBtn.Hovered() {
-								closeFg = colDanger
-							}
-							return tu.closeBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return layout.Inset{Left: unit.Dp(4), Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-									return drawLabel(gtx, a.fonts, a.fonts.UI, unit.Sp(13), closeFg, "×", 1)
-								})
-							})
-						})
-					}),
-				)
-			})
-			call := macro.Stop()
-
-			box := image.Rect(0, 0, dims.Size.X, barH-1)
-			fillRect(gtx.Ops, box, bg)
-			fillRect(gtx.Ops, image.Rect(box.Max.X-1, 0, box.Max.X, barH-1), colBorder)
-			if isActive {
-				fillRect(gtx.Ops, image.Rect(0, 0, box.Max.X, 2), srvColor)
-			}
-			call.Add(gtx.Ops)
-			return layout.Dimensions{Size: image.Pt(dims.Size.X, barH)}
+			return a.layoutTabItem(gtx, tu, barH, isActive, srvColor, tabTitle)
 		}))
 	}
+
+	// Right side: zoom hint + language selector.
+	children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+		return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, barH-1)}
+	}))
+	if a.aboutBtn.Clicked(gtx) {
+		a.about.Visible = true
+	}
+	if a.langBtn.Clicked(gtx) {
+		next := i18n.EN
+		if i18n.Current() == i18n.EN {
+			next = i18n.PTBR
+		}
+		i18n.Set(next)
+		_ = i18n.SavePreference(a.paths.Dir, next)
+	}
+	children = append(children,
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			txt := i18n.T("zoom.hint") + "  " + i18n.T("zoom.level", ZoomPercent())
+			return layout.Inset{Right: unit.Dp(12), Top: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return drawLabel(gtx, a.fonts, a.fonts.UI, unit.Sp(11), colTextDim, txt, 1)
+			})
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Right: unit.Dp(8), Top: unit.Dp(5), Bottom: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return drawFlatButton(gtx, a.fonts, &a.aboutBtn, i18n.T("about.title"), unit.Sp(11), colBgInput, colBgHover, colTextMuted, colBorder, unit.Dp(8), unit.Dp(3))
+			})
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return layout.Inset{Right: unit.Dp(8), Top: unit.Dp(5), Bottom: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return drawFlatButton(gtx, a.fonts, &a.langBtn, i18n.Current().Label(), unit.Sp(11), colBgInput, colBgHover, colTextMuted, colBorder, unit.Dp(8), unit.Dp(3))
+			})
+		}),
+	)
 
 	layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(barGtx, children...)
 	return layout.Dimensions{Size: image.Pt(barW, barH)}
@@ -353,12 +354,7 @@ func (a *App) layoutSidebar(gtx layout.Context) layout.Dimensions {
 			a.serverModal.OpenEdit(srv)
 		}
 		if row.delBtn.Clicked(sideGtx) {
-			if removed, err := a.catalog.DeleteServer(srv.ID); err == nil {
-				_ = a.vault.Delete(removed.CredentialRef)
-			}
-			delete(a.serverRows, srv.ID)
-			servers = a.catalog.FilterServers(a.filterEd.Text())
-			break
+			a.ctx.askDelete(srv)
 		}
 		if row.selectBtn.Clicked(sideGtx) {
 			now := time.Now()
@@ -377,20 +373,20 @@ func (a *App) layoutSidebar(gtx layout.Context) layout.Dimensions {
 		return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Bottom: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return drawTextInput(gtx, a.fonts, &a.filterEd, "Filtrar servidores...", unit.Sp(12))
+					return drawTextInputIcon(gtx, a.fonts, &a.filterEd, i18n.T("filter.placeholder"), unit.Sp(12), true)
 				})
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Bottom: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.X = gtx.Constraints.Max.X
-					return drawFlatButton(gtx, a.fonts, &a.addServerBtn, "+ Adicionar Servidor", unit.Sp(12), colAccentBlue, colBorderFocus, colTextPrimary, colAccentBlue, unit.Dp(10), unit.Dp(6))
+					return drawFlatButton(gtx, a.fonts, &a.addServerBtn, i18n.T("sidebar.add"), unit.Sp(12), colAccentBlue, colBorderFocus, colTextPrimary, colAccentBlue, unit.Dp(10), unit.Dp(6))
 				})
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 				if len(servers) == 0 {
-					msg := "Nenhum servidor salvo.\nClique em + Adicionar Servidor."
+					msg := i18n.T("sidebar.empty")
 					if strings.TrimSpace(a.filterEd.Text()) != "" {
-						msg = "Nenhum servidor corresponde ao filtro."
+						msg = i18n.T("sidebar.nomatch")
 					}
 					return layout.Inset{Top: unit.Dp(12)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 						return drawLabel(gtx, a.fonts, a.fonts.UI, unit.Sp(12), colTextDim, msg, 3)
@@ -413,7 +409,7 @@ func (a *App) layoutSidebar(gtx layout.Context) layout.Dimensions {
 						dims := layout.Inset{Left: unit.Dp(8), Right: unit.Dp(6), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 							return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 								layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
-									return row.selectBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return clickable(gtx, &row.selectBtn, func(gtx layout.Context) layout.Dimensions {
 										return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 											layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 												sq := gtx.Dp(unit.Dp(10))
@@ -442,9 +438,9 @@ func (a *App) layoutSidebar(gtx layout.Context) layout.Dimensions {
 									if row.editBtn.Hovered() {
 										edCol = colTextPrimary
 									}
-									return row.editBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return clickable(gtx, &row.editBtn, func(gtx layout.Context) layout.Dimensions {
 										return layout.Inset{Left: unit.Dp(4), Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-											return drawLabel(gtx, a.fonts, a.fonts.UI, unit.Sp(11), edCol, "Edit", 1)
+											return drawLabel(gtx, a.fonts, a.fonts.UI, unit.Sp(11), edCol, i18n.T("menu.edit"), 1)
 										})
 									})
 								}),
@@ -453,7 +449,7 @@ func (a *App) layoutSidebar(gtx layout.Context) layout.Dimensions {
 									if row.delBtn.Hovered() {
 										delCol = colDanger
 									}
-									return row.delBtn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return clickable(gtx, &row.delBtn, func(gtx layout.Context) layout.Dimensions {
 										return layout.Inset{Left: unit.Dp(4), Right: unit.Dp(2)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 											return drawLabel(gtx, a.fonts, a.fonts.UI, unit.Sp(13), delCol, "×", 1)
 										})
@@ -483,7 +479,7 @@ func (a *App) layoutSidebar(gtx layout.Context) layout.Dimensions {
 								break
 							}
 							if pe, isPtr := ev.(pointer.Event); isPtr && pe.Kind == pointer.Press && pe.Buttons.Contain(pointer.ButtonSecondary) {
-								a.serverModal.OpenEdit(srv)
+								a.ctx.openMenu(srv)
 							}
 						}
 						pass.Pop()
@@ -515,7 +511,7 @@ func (a *App) layoutActiveTabWorkspace(gtx layout.Context, allowFocus bool) layo
 					})
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					hint := "Duplo clique em um servidor na barra lateral para abrir uma sessão SSH.\nDentro do terminal, inicie uma linha com @ para acionar um agente CLI local."
+					hint := i18n.T("workspace.hint")
 					return drawLabel(gtx, a.fonts, a.fonts.UI, unit.Sp(13), colTextDim, hint, 3)
 				}),
 			)
@@ -529,8 +525,20 @@ func (a *App) layoutActiveTabWorkspace(gtx layout.Context, allowFocus bool) layo
 	if tu.safetyBtn.Clicked(gtx) {
 		sess.Safety.SetWriteAllowed(!sess.Safety.IsWriteAllowed())
 	}
-	if tu.stopAgentBtn.Clicked(gtx) {
-		sess.StopAgent()
+	agentInfos := sess.AgentsSnapshot()
+	for _, info := range agentInfos {
+		chip := tu.chip(info.ID)
+		if chip.suspendBtn.Clicked(gtx) {
+			sess.SuspendAgent()
+			tu.termView.RequestFocus()
+		}
+		if chip.resumeBtn.Clicked(gtx) {
+			sess.ResumeAgent(info.ID)
+			tu.termView.RequestFocus()
+		}
+		if chip.endBtn.Clicked(gtx) {
+			sess.EndAgent(info.ID)
+		}
 	}
 	if tu.reconnectBtn.Clicked(gtx) {
 		sess.StartConnect()
@@ -562,6 +570,10 @@ func (a *App) layoutActiveTabWorkspace(gtx layout.Context, allowFocus bool) layo
 		// 1. Session Control Micro-Bar
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return a.layoutSessionMicroBar(gtx, tu, agentRunning, activeAgent)
+		}),
+		// 1b. Agent sessions of this connection
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return a.layoutAgentsBar(gtx, tu, agentInfos)
 		}),
 		// 2. Reconnect Bar on disconnect / error
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -600,11 +612,11 @@ func (a *App) layoutSessionMicroBar(gtx layout.Context, tu *tabUI, agentRunning 
 	infoLine := target + "  ·  PWD: " + pwd
 
 	writeMode := sess.Safety.IsWriteAllowed()
-	modeLabel := "● Somente Leitura"
+	modeLabel := i18n.T("mode.read")
 	modeFg := colReadOnly
 	modeBg := colReadOnlyBg
 	if writeMode {
-		modeLabel = "● Escrita Liberada"
+		modeLabel = i18n.T("mode.edit")
 		modeFg = colWriteMode
 		modeBg = colWriteModeBg
 	}
@@ -623,14 +635,6 @@ func (a *App) layoutSessionMicroBar(gtx layout.Context, tu *tabUI, agentRunning 
 				})
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				if !agentRunning {
-					return layout.Dimensions{}
-				}
-				return layout.Inset{Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return drawFlatButton(gtx, a.fonts, &tu.stopAgentBtn, "Parar @"+activeAgent, unit.Sp(11), colDangerBg, colDanger, colTextPrimary, colDanger, unit.Dp(8), unit.Dp(3))
-				})
-			}),
-			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return drawFlatButton(gtx, a.fonts, &tu.safetyBtn, modeLabel, unit.Sp(11), modeBg, colBgHover, modeFg, modeFg, unit.Dp(9), unit.Dp(3))
 			}),
 		)
@@ -641,7 +645,7 @@ func (a *App) layoutSessionMicroBar(gtx layout.Context, tu *tabUI, agentRunning 
 
 func (a *App) layoutReconnectBanner(gtx layout.Context, tu *tabUI, errMsg string) layout.Dimensions {
 	if errMsg == "" {
-		errMsg = "Conexão encerrada."
+		errMsg = i18n.T("conn.closed")
 	}
 	macro := op.Record(gtx.Ops)
 	dims := layout.Inset{Left: unit.Dp(10), Right: unit.Dp(10), Top: unit.Dp(6), Bottom: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -651,7 +655,7 @@ func (a *App) layoutReconnectBanner(gtx layout.Context, tu *tabUI, errMsg string
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Left: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return drawFlatButton(gtx, a.fonts, &tu.reconnectBtn, "Reconectar", unit.Sp(12), colAccentBlue, colBorderFocus, colTextPrimary, colAccentBlue, unit.Dp(10), unit.Dp(4))
+					return drawFlatButton(gtx, a.fonts, &tu.reconnectBtn, i18n.T("banner.reconnect"), unit.Sp(12), colAccentBlue, colBorderFocus, colTextPrimary, colAccentBlue, unit.Dp(10), unit.Dp(4))
 				})
 			}),
 		)
@@ -667,9 +671,9 @@ func (a *App) layoutReconnectBanner(gtx layout.Context, tu *tabUI, errMsg string
 
 func (a *App) layoutApprovalBanner(gtx layout.Context, tu *tabUI, approval *PendingApproval) layout.Dimensions {
 	isSudo := approval.Req.Kind == mcpbridge.ApprovalSudo
-	title := "Confirmação MCP (Somente Leitura):"
+	title := i18n.T("mcp.confirm")
 	if isSudo {
-		title = "Elevação SUDO solicitada pela IA:"
+		title = i18n.T("mcp.sudo")
 	}
 
 	macro := op.Record(gtx.Ops)
@@ -690,16 +694,16 @@ func (a *App) layoutApprovalBanner(gtx layout.Context, tu *tabUI, approval *Pend
 				return layout.Inset{Left: unit.Dp(8), Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 					gtx.Constraints.Min.X = gtx.Dp(unit.Dp(140))
 					gtx.Constraints.Max.X = gtx.Dp(unit.Dp(160))
-					return drawTextInput(gtx, a.fonts, &tu.sudoPassEd, "Senha sudo", unit.Sp(12))
+					return drawTextInput(gtx, a.fonts, &tu.sudoPassEd, i18n.T("mcp.sudopass"), unit.Sp(12))
 				})
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Left: unit.Dp(8), Right: unit.Dp(6)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return drawFlatButton(gtx, a.fonts, &tu.approveBtn, "Permitir (1x)", unit.Sp(12), colReadOnlyBg, colBgHover, colReadOnly, colReadOnly, unit.Dp(10), unit.Dp(4))
+					return drawFlatButton(gtx, a.fonts, &tu.approveBtn, i18n.T("mcp.allow"), unit.Sp(12), colReadOnlyBg, colBgHover, colReadOnly, colReadOnly, unit.Dp(10), unit.Dp(4))
 				})
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return drawFlatButton(gtx, a.fonts, &tu.denyBtn, "Negar", unit.Sp(12), colDangerBg, colDanger, colTextPrimary, colDanger, unit.Dp(10), unit.Dp(4))
+				return drawFlatButton(gtx, a.fonts, &tu.denyBtn, i18n.T("banner.deny"), unit.Sp(12), colDangerBg, colDanger, colTextPrimary, colDanger, unit.Dp(10), unit.Dp(4))
 			}),
 		)
 	})
@@ -719,4 +723,70 @@ func (a *App) ensureRowUI(id string) *serverRowUI {
 	r := &serverRowUI{}
 	a.serverRows[id] = r
 	return r
+}
+
+// layoutTabItem draws one tab: background, active indicator and a content row (color square, title and
+// close button) centered on the same vertical axis in the whole tab height.
+func (a *App) layoutTabItem(gtx layout.Context, tu *tabUI, barH int, isActive bool, srvColor color.NRGBA, tabTitle string) layout.Dimensions {
+	// The bar forces its exact height on children; measure the natural content height instead so it can be
+	// centered explicitly below.
+	gtx.Constraints.Min.Y = 0
+	bg := colBgTabIdle
+	fg := colTextMuted
+	if isActive {
+		bg = colBgTabActive
+		fg = colTextPrimary
+	} else if tu.selectBtn.Hovered() {
+		bg = colBgHover
+	}
+
+	macro := op.Record(gtx.Ops)
+	dims := layout.Inset{Left: tabPadX(gtx), Right: tabPadX(gtx)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return clickable(gtx, &tu.selectBtn, func(gtx layout.Context) layout.Dimensions {
+					return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							sq := gtx.Dp(unit.Dp(9))
+							fillRect(gtx.Ops, image.Rect(0, 0, sq, sq), srvColor)
+							return layout.Dimensions{Size: image.Pt(sq+gtx.Dp(unit.Dp(7)), sq)}
+						}),
+						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+							return inkCenteredLabel(gtx, unit.Sp(12), func(gtx layout.Context) layout.Dimensions {
+								return drawLabel(gtx, a.fonts, a.fonts.UI, unit.Sp(12), fg, tabTitle, 1)
+							})
+						}),
+					)
+				})
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return layout.Inset{Left: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+					closeFg := colTextDim
+					if tu.closeBtn.Hovered() {
+						closeFg = colDanger
+					}
+					return clickable(gtx, &tu.closeBtn, func(gtx layout.Context) layout.Dimensions {
+						return layout.Inset{Left: unit.Dp(4), Right: unit.Dp(4)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+							return inkCenteredLabel(gtx, unit.Sp(13), func(gtx layout.Context) layout.Dimensions {
+								return drawLabel(gtx, a.fonts, a.fonts.UI, unit.Sp(13), closeFg, "×", 1)
+							})
+						})
+					})
+				})
+			}),
+		)
+	})
+	call := macro.Stop()
+
+	box := image.Rect(0, 0, dims.Size.X, barH-1)
+	fillRect(gtx.Ops, box, bg)
+	fillRect(gtx.Ops, image.Rect(box.Max.X-1, 0, box.Max.X, barH-1), colBorder)
+	if isActive {
+		fillRect(gtx.Ops, image.Rect(0, 0, box.Max.X, tabIndicatorH(gtx)), srvColor)
+	}
+	// Center the content (color square, title, close button) in the whole tab height.
+	off := op.Offset(image.Pt(0, centerOffset(barH-1, dims.Size.Y))).Push(gtx.Ops)
+	call.Add(gtx.Ops)
+	off.Pop()
+	return layout.Dimensions{Size: image.Pt(dims.Size.X, barH)}
 }

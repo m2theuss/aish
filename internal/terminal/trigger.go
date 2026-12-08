@@ -2,8 +2,12 @@ package terminal
 
 import (
 	"strings"
+	"time"
 	"unicode/utf8"
 )
+
+// ctrlCEscalationWindow is the maximum gap between two Ctrl+C presses that escalates to ending the agent.
+const ctrlCEscalationWindow = 2 * time.Second
 
 // InputMode represents the active keyboard routing state for a single terminal tab.
 type InputMode int
@@ -55,6 +59,8 @@ const (
 	ActionUpdateCompose
 	ActionCancelCompose
 	ActionInvokeAI
+	// ActionEscalateAgent asks the tab to interrupt and end the foreground agent (second Ctrl+C in a row).
+	ActionEscalateAgent
 )
 
 // AtCommand holds the parsed `@<agent> <prompt>` or `@ <prompt>` invocation.
@@ -90,8 +96,11 @@ type InputRouter struct {
 	lineCertain bool
 	shadowLine  []rune
 
-	composeBuf    []rune
-	composeCursor int
+	composeBuf     []rune
+	composeCursor  int
+	agentNames     func() []string
+	lastAgentCtrlC time.Time
+	now            func() time.Time
 }
 
 // NewInputRouter constructs an InputRouter bound to engine in SSHPassThrough mode.
@@ -118,15 +127,62 @@ func (r *InputRouter) ComposeState() ComposeState {
 	}
 }
 
+// SetAgentNames installs the provider of configured agent names used for suggestions and Tab completion.
+func (r *InputRouter) SetAgentNames(fn func() []string) { r.agentNames = fn }
+
+// SetClock overrides the time source (tests).
+func (r *InputRouter) SetClock(fn func() time.Time) { r.now = fn }
+
+// AttachAgent routes keyboard input to the local agent PTY.
+func (r *InputRouter) AttachAgent() {
+	r.mode = ModeAgentPTYAttached
+	r.lastAgentCtrlC = time.Time{}
+}
+
+// DetachAgent returns keyboard input to the SSH shell without ending any agent (suspend).
+func (r *InputRouter) DetachAgent() {
+	r.mode = ModeSSHPassThrough
+	r.lastAgentCtrlC = time.Time{}
+	r.resetLineState()
+}
+
+// AgentSuggestions returns the agent names matching the compose text when it is `@` or `@<prefix>` with no space yet.
+func AgentSuggestions(text string, names []string) []string {
+	if !strings.HasPrefix(text, "@") || strings.ContainsAny(text, " \t") {
+		return nil
+	}
+	prefix := strings.ToLower(text[1:])
+	var out []string
+	for _, n := range names {
+		if strings.HasPrefix(strings.ToLower(n), prefix) {
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
 // OnAgentExited transitions from ModeAgentPTYAttached back to ModeSSHPassThrough.
 func (r *InputRouter) OnAgentExited() {
 	r.mode = ModeSSHPassThrough
+	r.lastAgentCtrlC = time.Time{}
 	r.resetLineState()
 }
 
 // HandleKey routes a single KeyEvent according to the active mode and terminal state.
 func (r *InputRouter) HandleKey(ev KeyEvent) RouteAction {
 	if r.mode == ModeAgentPTYAttached {
+		if ev.Kind == KeyCtrlC {
+			now := time.Now
+			if r.now != nil {
+				now = r.now
+			}
+			t := now()
+			if !r.lastAgentCtrlC.IsZero() && t.Sub(r.lastAgentCtrlC) <= ctrlCEscalationWindow {
+				r.lastAgentCtrlC = time.Time{}
+				return RouteAction{Kind: ActionEscalateAgent}
+			}
+			r.lastAgentCtrlC = t
+		}
 		payload := encodeEventBytes(ev)
 		if len(payload) == 0 {
 			return RouteAction{Kind: ActionNone}
@@ -290,6 +346,15 @@ func (r *InputRouter) handleComposeKey(ev KeyEvent) RouteAction {
 		}
 		return RouteAction{Kind: ActionUpdateCompose, Compose: r.ComposeState()}
 
+	case KeyTab:
+		if r.agentNames != nil {
+			if sug := AgentSuggestions(string(r.composeBuf), r.agentNames()); len(sug) > 0 {
+				r.composeBuf = []rune("@" + sug[0] + " ")
+				r.composeCursor = len(r.composeBuf)
+			}
+		}
+		return RouteAction{Kind: ActionUpdateCompose, Compose: r.ComposeState()}
+
 	case KeyLeft:
 		if r.composeCursor > 1 {
 			r.composeCursor--
@@ -344,10 +409,10 @@ func (r *InputRouter) handleComposeKey(ev KeyEvent) RouteAction {
 			return RouteAction{
 				Kind:       ActionUpdateCompose,
 				Compose:    r.ComposeState(),
-				Validation: "Digite uma instrução após @ (ex: @ verifica o nginx ou @claude ...)",
+				Validation: ValidationNeedAgentOrPrompt,
 			}
 		}
-		r.mode = ModeAgentPTYAttached
+		r.AttachAgent()
 		r.composeBuf = nil
 		r.composeCursor = 0
 		return RouteAction{
@@ -361,8 +426,12 @@ func (r *InputRouter) handleComposeKey(ev KeyEvent) RouteAction {
 	}
 }
 
-// ParseAtCommand splits `@<agent> <prompt>` vs `@ <prompt>` into an AtCommand.
-// Returns ok=false if there is no prompt text after `@` or `@<agent>`.
+// ValidationNeedAgentOrPrompt is the Validation code returned when Enter is pressed on an incomplete `@` line.
+// The UI maps it to a localized message.
+const ValidationNeedAgentOrPrompt = "need_agent_or_prompt"
+
+// ParseAtCommand splits `@<agent> <prompt>`, `@<agent>` (interactive, empty prompt) and `@ <prompt>`
+// into an AtCommand. Returns ok=false for a bare `@`, `@ ` without text, or an invalid agent name.
 func ParseAtCommand(raw string) (AtCommand, bool) {
 	trimmed := strings.TrimSpace(raw)
 	if !strings.HasPrefix(trimmed, "@") {
@@ -379,28 +448,34 @@ func ParseAtCommand(raw string) (AtCommand, bool) {
 		if prompt == "" {
 			return AtCommand{}, false
 		}
-		return AtCommand{
-			Raw:    trimmed,
-			Agent:  "",
-			Prompt: prompt,
-		}, true
+		return AtCommand{Raw: trimmed, Agent: "", Prompt: prompt}, true
 	}
 
-	// `@agent prompt...`
-	splitIdx := strings.IndexAny(afterAt, " \t")
-	if splitIdx < 0 {
+	// `@agent` or `@agent prompt...`
+	agent, prompt := afterAt, ""
+	if splitIdx := strings.IndexAny(afterAt, " \t"); splitIdx >= 0 {
+		agent = afterAt[:splitIdx]
+		prompt = strings.TrimSpace(afterAt[splitIdx+1:])
+	}
+	agent = strings.ToLower(strings.TrimSpace(agent))
+	if !validAgentName(agent) {
 		return AtCommand{}, false
 	}
-	agent := strings.ToLower(strings.TrimSpace(afterAt[:splitIdx]))
-	prompt := strings.TrimSpace(afterAt[splitIdx+1:])
-	if agent == "" || prompt == "" {
-		return AtCommand{}, false
+	return AtCommand{Raw: trimmed, Agent: agent, Prompt: prompt}, true
+}
+
+func validAgentName(name string) bool {
+	if name == "" {
+		return false
 	}
-	return AtCommand{
-		Raw:    trimmed,
-		Agent:  agent,
-		Prompt: prompt,
-	}, true
+	for _, c := range name {
+		switch {
+		case c >= 'a' && c <= 'z', c >= '0' && c <= '9', c == '_', c == '-', c == '.':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 func (r *InputRouter) enterCompose(initial string) {

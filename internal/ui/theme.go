@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"strings"
 
+	"gioui.org/f32"
 	"gioui.org/font"
 	"gioui.org/font/gofont"
 	"gioui.org/layout"
@@ -90,6 +91,8 @@ func LoadEmbeddedFonts() Fonts {
 		}
 	}
 
+	faces = append(faces, symbolFallbackFaces()...)
+
 	shaper := text.NewShaper(
 		text.NoSystemFonts(),
 		text.WithCollection(faces),
@@ -132,6 +135,45 @@ func strokeRect(ops *op.Ops, r image.Rectangle, c color.NRGBA, thickness int) {
 	fillRect(ops, image.Rect(r.Max.X-thickness, r.Min.Y, r.Max.X, r.Max.Y), c)
 }
 
+// boxRadius is the small corner radius shared by every box (buttons, inputs, dialogs).
+func boxRadius(gtx layout.Context) int { return gtx.Dp(unit.Dp(3)) }
+
+// borderWidth is the single border thickness used by every box.
+func borderWidth(gtx layout.Context) int {
+	if w := gtx.Dp(unit.Dp(1)); w > 1 {
+		return w
+	}
+	return 1
+}
+
+// drawBox paints a softly rounded box with a uniform border: the same color and width on all four sides.
+func drawBox(gtx layout.Context, r image.Rectangle, bg, border color.NRGBA) {
+	rad := boxRadius(gtx)
+	rr := clip.UniformRRect(r, rad)
+	st := rr.Push(gtx.Ops)
+	paint.ColorOp{Color: bg}.Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+	st.Pop()
+	if border.A == 0 {
+		return
+	}
+	w := borderWidth(gtx)
+	// Stroke on the inner edge so the border stays inside the box.
+	inner := image.Rect(r.Min.X+w/2, r.Min.Y+w/2, r.Max.X-(w+1)/2, r.Max.Y-(w+1)/2)
+	if inner.Empty() {
+		return
+	}
+	rad -= w / 2
+	if rad < 0 {
+		rad = 0
+	}
+	sp := clip.UniformRRect(inner, rad).Path(gtx.Ops)
+	cs := clip.Stroke{Path: sp, Width: float32(w)}.Op().Push(gtx.Ops)
+	paint.ColorOp{Color: border}.Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+	cs.Pop()
+}
+
 func colorMaterial(ops *op.Ops, c color.NRGBA) op.CallOp {
 	m := op.Record(ops)
 	paint.ColorOp{Color: c}.Add(ops)
@@ -153,7 +195,7 @@ func drawFlatButton(
 	bg, hoverBg, fg, borderCol color.NRGBA,
 	padX, padY unit.Dp,
 ) layout.Dimensions {
-	return btn.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+	return clickable(gtx, btn, func(gtx layout.Context) layout.Dimensions {
 		curBg := bg
 		if btn.Hovered() {
 			curBg = hoverBg
@@ -165,15 +207,17 @@ func drawFlatButton(
 			Top:    padY,
 			Bottom: padY,
 		}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			return drawLabel(gtx, fonts, fonts.UI, size, fg, label, 1)
+			// Center the letters (cap height) between the top and bottom edges, not the line box.
+			return layout.Center.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+				return inkCenteredLabel(gtx, size, func(gtx layout.Context) layout.Dimensions {
+					return drawLabel(gtx, fonts, fonts.UI, size, fg, label, 1)
+				})
+			})
 		})
 		call := macro.Stop()
 
 		box := image.Rectangle{Max: dims.Size}
-		fillRect(gtx.Ops, box, curBg)
-		if borderCol.A > 0 {
-			strokeRect(gtx.Ops, box, borderCol, 1)
-		}
+		drawBox(gtx, box, curBg, borderCol)
 		call.Add(gtx.Ops)
 		return dims
 	})
@@ -185,6 +229,18 @@ func drawTextInput(
 	ed *widget.Editor,
 	placeholder string,
 	size unit.Sp,
+) layout.Dimensions {
+	return drawTextInputIcon(gtx, fonts, ed, placeholder, size, false)
+}
+
+// drawTextInputIcon is drawTextInput with an optional magnifier before the text (used by search fields).
+func drawTextInputIcon(
+	gtx layout.Context,
+	fonts Fonts,
+	ed *widget.Editor,
+	placeholder string,
+	size unit.Sp,
+	search bool,
 ) layout.Dimensions {
 	border := colBorder
 	if gtx.Focused(ed) {
@@ -199,20 +255,63 @@ func drawTextInput(
 		Bottom: unit.Dp(6),
 	}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
 		gtx.Constraints.Min.X = gtx.Constraints.Max.X
-		if ed.Len() == 0 && placeholder != "" {
-			phMacro := op.Record(gtx.Ops)
-			_ = drawLabel(gtx, fonts, fonts.UI, size, colTextDim, placeholder, 1)
-			phMacro.Stop().Add(gtx.Ops)
+		if search {
+			ic := gtx.Dp(unit.Dp(12))
+			return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
+				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+					return layout.Inset{Right: unit.Dp(7)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+						return drawSearchIcon(gtx, ic, colTextDim)
+					})
+				}),
+				layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
+					return drawEditorBody(gtx, fonts, ed, placeholder, size)
+				}),
+			)
 		}
-		textMat := colorMaterial(gtx.Ops, colTextPrimary)
-		selMat := colorMaterial(gtx.Ops, colBgSelection)
-		return ed.Layout(gtx, fonts.Shaper, fonts.UI, size, textMat, selMat)
+		return drawEditorBody(gtx, fonts, ed, placeholder, size)
 	})
 	call := macro.Stop()
 
 	box := image.Rectangle{Max: dims.Size}
-	fillRect(gtx.Ops, box, colBgInput)
-	strokeRect(gtx.Ops, box, border, 1)
+	drawBox(gtx, box, colBgInput, border)
 	call.Add(gtx.Ops)
 	return dims
 }
+
+func drawEditorBody(gtx layout.Context, fonts Fonts, ed *widget.Editor, placeholder string, size unit.Sp) layout.Dimensions {
+	if ed.Len() == 0 && placeholder != "" {
+		phMacro := op.Record(gtx.Ops)
+		_ = drawLabel(gtx, fonts, fonts.UI, size, colTextDim, placeholder, 1)
+		phMacro.Stop().Add(gtx.Ops)
+	}
+	textMat := colorMaterial(gtx.Ops, colTextPrimary)
+	selMat := colorMaterial(gtx.Ops, colBgSelection)
+	return ed.Layout(gtx, fonts.Shaper, fonts.UI, size, textMat, selMat)
+}
+
+// drawSearchIcon draws a small minimalist magnifier of the given size in pixels.
+func drawSearchIcon(gtx layout.Context, size int, c color.NRGBA) layout.Dimensions {
+	w := float32(size) / 9
+	if w < 1 {
+		w = 1
+	}
+	rc := float32(size) * 0.36 // lens radius
+	cx, cy := rc+w/2, rc+w/2
+	var p clip.Path
+	p.Begin(gtx.Ops)
+	const k = 0.5522847
+	p.MoveTo(f32pt(cx+rc, cy))
+	p.CubeTo(f32pt(cx+rc, cy+k*rc), f32pt(cx+k*rc, cy+rc), f32pt(cx, cy+rc))
+	p.CubeTo(f32pt(cx-k*rc, cy+rc), f32pt(cx-rc, cy+k*rc), f32pt(cx-rc, cy))
+	p.CubeTo(f32pt(cx-rc, cy-k*rc), f32pt(cx-k*rc, cy-rc), f32pt(cx, cy-rc))
+	p.CubeTo(f32pt(cx+k*rc, cy-rc), f32pt(cx+rc, cy-k*rc), f32pt(cx+rc, cy))
+	p.MoveTo(f32pt(cx+rc*0.72, cy+rc*0.72))
+	p.LineTo(f32pt(float32(size)-w/2, float32(size)-w/2))
+	st := clip.Stroke{Path: p.End(), Width: w}.Op().Push(gtx.Ops)
+	paint.ColorOp{Color: c}.Add(gtx.Ops)
+	paint.PaintOp{}.Add(gtx.Ops)
+	st.Pop()
+	return layout.Dimensions{Size: image.Pt(size, size)}
+}
+
+func f32pt(x, y float32) f32.Point { return f32.Point{X: x, Y: y} }

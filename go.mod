@@ -44,3 +44,6 @@ require (
 	golang.org/x/text v0.37.0 // indirect
 	golang.org/x/time v0.15.0 // indirect
 )
+
+// Patched copy of Gio: dead keys and compose sequences (see third_party/gioui.org/PATCHES.md).
+replace gioui.org => ./third_party/gioui.org

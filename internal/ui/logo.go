@@ -20,3 +20,6 @@ func LoadEmbeddedLogo() (paint.ImageOp, bool) {
 	}
 	return paint.NewImageOp(img), true
 }
+
+// LogoPNG returns the embedded PNG bytes of the aish logo (used for desktop integration).
+func LogoPNG() []byte { return embeddedLogoPNG }

@@ -27,11 +27,11 @@ const (
 var winCredChunkMagic = [4]byte{'A', 'I', 'S', '1'}
 
 var (
-	modAdvapi32  = windows.NewLazySystemDLL("advapi32.dll")
-	procCredRead = modAdvapi32.NewProc("CredReadW")
+	modAdvapi32   = windows.NewLazySystemDLL("advapi32.dll")
+	procCredRead  = modAdvapi32.NewProc("CredReadW")
 	procCredWrite = modAdvapi32.NewProc("CredWriteW")
-	procCredDel  = modAdvapi32.NewProc("CredDeleteW")
-	procCredFree = modAdvapi32.NewProc("CredFree")
+	procCredDel   = modAdvapi32.NewProc("CredDeleteW")
+	procCredFree  = modAdvapi32.NewProc("CredFree")
 )
 
 // winCredentialW matches Win32 CREDENTIALW in wincred.h.

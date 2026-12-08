@@ -1,6 +1,6 @@
 # Compiled binaries and Windows resource objects
-aish
-aish.exe
+/aish
+/aish.exe
 *.exe
 *.dll
 *.so

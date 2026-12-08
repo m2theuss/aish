@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=aish
+Comment=SSH client with inline CLI agents
+Exec=aish
+TryExec=aish
+Terminal=false
+StartupWMClass=aish
+Icon=aish
+Categories=Network;System;TerminalEmulator;

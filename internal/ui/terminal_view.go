@@ -1,11 +1,11 @@
 package ui
 
 import (
+	"github.com/matheusmota/aish/internal/i18n"
 	"image"
 	"image/color"
 	"io"
 	"strings"
-	"unicode/utf8"
 
 	"gioui.org/f32"
 	"gioui.org/font"
@@ -24,8 +24,6 @@ import (
 
 	"github.com/matheusmota/aish/internal/terminal"
 )
-
-const terminalFontSize = unit.Sp(13)
 
 // TerminalView renders a TabSession's VT100 grid on the GPU and handles keyboard, mouse, selection, and clipboard.
 type TerminalView struct {
@@ -99,7 +97,7 @@ func (tv *TerminalView) ensureFilters() []event.Filter {
 }
 
 func (tv *TerminalView) ensureCellMetrics(gtx layout.Context, fonts Fonts) {
-	pxPerEm := fixed.I(gtx.Sp(terminalFontSize))
+	pxPerEm := fixed.I(gtx.Sp(terminalFontSize()))
 	if pxPerEm <= 0 {
 		pxPerEm = fixed.I(13)
 	}
@@ -196,14 +194,14 @@ func (tv *TerminalView) Layout(gtx layout.Context, fonts Fonts, tab *TabSession,
 	}
 	area.Pop()
 
-	snap := tab.Engine.Snapshot()
+	snap := tab.ViewEngine().Snapshot()
 	focused := gtx.Focused(&tv.focusTag) && allowFocus
 	tv.drawGrid(gtx, fonts, tab, snap, padX, padY, focused && !compose.Active)
 	tv.drawScrollbar(gtx.Ops, snap, size.X, size.Y-composeHeight)
 
 	if compose.Active {
 		barRect := image.Rect(0, size.Y-composeHeight, size.X, size.Y)
-		tv.drawComposeBar(gtx, fonts, barRect, compose)
+		tv.drawComposeBar(gtx, fonts, barRect, compose, tab.composeHint(compose))
 	}
 
 	return layout.Dimensions{Size: size}
@@ -237,7 +235,7 @@ func (tv *TerminalView) processEvents(gtx layout.Context, tab *TabSession, padX,
 			if !allowFocus || e.Text == "" {
 				continue
 			}
-			tab.Engine.ClearSelection()
+			tab.ViewEngine().ClearSelection()
 			for _, r := range e.Text {
 				if r == '\r' || r == '\n' {
 					tab.HandleKey(terminal.KeyEvent{Kind: terminal.KeyEnter})
@@ -260,10 +258,19 @@ func (tv *TerminalView) handlePointer(gtx layout.Context, tab *TabSession, e poi
 
 	switch e.Kind {
 	case pointer.Scroll:
+		if e.Modifiers.Contain(key.ModCtrl) {
+			if e.Scroll.Y < 0 {
+				AdjustZoom(zoomStep)
+			} else if e.Scroll.Y > 0 {
+				AdjustZoom(-zoomStep)
+			}
+			tab.invalidate()
+			return
+		}
 		if e.Scroll.Y < 0 {
-			tab.Engine.ScrollLines(3)
+			tab.ViewEngine().ScrollLines(3)
 		} else if e.Scroll.Y > 0 {
-			tab.Engine.ScrollLines(-3)
+			tab.ViewEngine().ScrollLines(-3)
 		}
 		tab.invalidate()
 
@@ -272,15 +279,15 @@ func (tv *TerminalView) handlePointer(gtx layout.Context, tab *TabSession, e poi
 			gtx.Execute(key.FocusCmd{Tag: &tv.focusTag})
 		}
 		if e.Buttons.Contain(pointer.ButtonSecondary) {
-			if tab.Engine.HasSelection() {
-				sel := tab.Engine.SelectedText()
+			if tab.ViewEngine().HasSelection() {
+				sel := tab.ViewEngine().SelectedText()
 				if sel != "" {
 					gtx.Execute(clipboard.WriteCmd{
 						Type: "application/text",
 						Data: io.NopCloser(strings.NewReader(sel)),
 					})
 				}
-				tab.Engine.ClearSelection()
+				tab.ViewEngine().ClearSelection()
 				tab.invalidate()
 			} else {
 				gtx.Execute(clipboard.ReadCmd{Tag: &tv.focusTag})
@@ -289,13 +296,13 @@ func (tv *TerminalView) handlePointer(gtx layout.Context, tab *TabSession, e poi
 		}
 		if e.Buttons.Contain(pointer.ButtonPrimary) {
 			tv.dragging = true
-			tab.Engine.StartSelection(col, row)
+			tab.ViewEngine().StartSelection(col, row)
 			tab.invalidate()
 		}
 
 	case pointer.Drag:
 		if tv.dragging {
-			tab.Engine.UpdateSelection(col, row)
+			tab.ViewEngine().UpdateSelection(col, row)
 			tab.invalidate()
 		}
 
@@ -311,12 +318,12 @@ func (tv *TerminalView) handleKeyPress(gtx layout.Context, tab *TabSession, e ke
 
 	// Clipboard shortcuts: Ctrl+Shift+C / Ctrl+Shift+V (plus Ctrl+C when selection is active).
 	if ctrl && shift && strings.EqualFold(string(e.Name), "C") {
-		if sel := tab.Engine.SelectedText(); sel != "" {
+		if sel := tab.ViewEngine().SelectedText(); sel != "" {
 			gtx.Execute(clipboard.WriteCmd{
 				Type: "application/text",
 				Data: io.NopCloser(strings.NewReader(sel)),
 			})
-			tab.Engine.ClearSelection()
+			tab.ViewEngine().ClearSelection()
 		}
 		return
 	}
@@ -324,13 +331,25 @@ func (tv *TerminalView) handleKeyPress(gtx layout.Context, tab *TabSession, e ke
 		gtx.Execute(clipboard.ReadCmd{Tag: &tv.focusTag})
 		return
 	}
-	if ctrl && !shift && strings.EqualFold(string(e.Name), "C") && tab.Engine.HasSelection() {
-		if sel := tab.Engine.SelectedText(); sel != "" {
+	if ctrl && !shift && strings.EqualFold(string(e.Name), "C") && tab.ViewEngine().HasSelection() {
+		if sel := tab.ViewEngine().SelectedText(); sel != "" {
 			gtx.Execute(clipboard.WriteCmd{
 				Type: "application/text",
 				Data: io.NopCloser(strings.NewReader(sel)),
 			})
-			tab.Engine.ClearSelection()
+			tab.ViewEngine().ClearSelection()
+			tab.invalidate()
+			return
+		}
+	}
+
+	if ctrl && !alt {
+		if d, reset, ok := zoomKey(string(e.Name)); ok {
+			if reset {
+				ResetZoom()
+			} else {
+				AdjustZoom(d)
+			}
 			tab.invalidate()
 			return
 		}
@@ -344,12 +363,12 @@ func (tv *TerminalView) handleKeyPress(gtx layout.Context, tab *TabSession, e ke
 
 	// Shift+PageUp / Shift+PageDown local scrollback navigation.
 	if shift && e.Name == key.NamePageUp {
-		tab.Engine.ScrollLines(10)
+		tab.ViewEngine().ScrollLines(10)
 		tab.invalidate()
 		return
 	}
 	if shift && e.Name == key.NamePageDown {
-		tab.Engine.ScrollLines(-10)
+		tab.ViewEngine().ScrollLines(-10)
 		tab.invalidate()
 		return
 	}
@@ -459,7 +478,7 @@ func (tv *TerminalView) drawGrid(gtx layout.Context, fonts Fonts, tab *TabSessio
 
 		for colIdx, cell := range line {
 			bg := cell.BG
-			if tab.Engine.IsSelected(colIdx, rowIdx) {
+			if tab.ViewEngine().IsSelected(colIdx, rowIdx) {
 				bg = colBgSelection
 			}
 			if showCursor && !snap.CursorHidden && rowIdx == snap.CursorY && colIdx == snap.CursorX {
@@ -539,7 +558,7 @@ func (tv *TerminalView) drawGrid(gtx layout.Context, fonts Fonts, tab *TabSessio
 				MaxWidth:         1 << 20,
 				LineHeightScale:  1,
 				DisableSpaceTrim: true,
-			}, cell.Content)
+			}, renderContent(cell.Content))
 
 			gs := glyphBuf[:0]
 			for {
@@ -593,7 +612,7 @@ func (tv *TerminalView) drawScrollbar(ops *op.Ops, snap terminal.ScreenSnapshot,
 	fillRect(ops, r, colBorder)
 }
 
-func (tv *TerminalView) drawComposeBar(gtx layout.Context, fonts Fonts, bar image.Rectangle, compose terminal.ComposeState) {
+func (tv *TerminalView) drawComposeBar(gtx layout.Context, fonts Fonts, bar image.Rectangle, compose terminal.ComposeState, hint string) {
 	fillRect(gtx.Ops, bar, colBgCompose)
 	fillRect(gtx.Ops, image.Rect(bar.Min.X, bar.Min.Y, bar.Max.X, bar.Min.Y+1), colAtGreen)
 
@@ -607,11 +626,6 @@ func (tv *TerminalView) drawComposeBar(gtx layout.Context, fonts Fonts, bar imag
 	}
 	display := string(runes[:cur]) + "|" + string(runes[cur:])
 
-	hint := "Enter: executar agente  ·  Esc: cancelar  ·  @@: enviar @ literal"
-	if utf8.RuneCountInString(compose.Text) <= 1 {
-		hint = "Ex: @ verifica o nginx   ou   @agy analisa logs  (@@ para @ literal)"
-	}
-
 	off := op.Offset(bar.Min).Push(gtx.Ops)
 	barGtx := gtx
 	barGtx.Constraints = layout.Exact(bar.Size())
@@ -624,7 +638,7 @@ func (tv *TerminalView) drawComposeBar(gtx layout.Context, fonts Fonts, bar imag
 		return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 				return layout.Inset{Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-					return drawLabel(gtx, fonts, fonts.UI, unit.Sp(11), colAtGreen, "IA LOCAL", 1)
+					return drawLabel(gtx, fonts, fonts.UI, unit.Sp(11), colAtGreen, strings.ToUpper(i18n.T("agent.label")), 1)
 				})
 			}),
 			layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {

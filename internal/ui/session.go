@@ -1,19 +1,17 @@
 package ui
 
 import (
-	"bytes"
 	"context"
 	"errors"
-	"fmt"
+	"github.com/matheusmota/aish/internal/i18n"
 	"io"
-	"os"
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"github.com/matheusmota/aish/internal/config"
 	"github.com/matheusmota/aish/internal/mcpbridge"
-	"github.com/matheusmota/aish/internal/ptyx"
 	"github.com/matheusmota/aish/internal/sshx"
 	"github.com/matheusmota/aish/internal/terminal"
 	"github.com/matheusmota/aish/internal/vault"
@@ -102,13 +100,10 @@ type TabSession struct {
 	pendingTOFU     *PendingTOFU
 	pendingApproval *PendingApproval
 
-	agentRunning bool
-	activeAgent  string
-	agentPTY     *ptyx.Session
-	agentBridge  *mcpbridge.Bridge
-	agentCancel  context.CancelFunc
-	agentCleanup func()
-	sshHoldBuf   bytes.Buffer
+	agents          []*AgentSession
+	fg              *AgentSession // foreground agent; nil means the SSH shell owns the viewport
+	nextAgentID     int
+	validationShown bool // last Enter on an incomplete @ line; shows the localized validation hint
 }
 
 // NewTabSession initializes a tab session and immediately begins connecting asynchronously.
@@ -139,24 +134,20 @@ func NewTabSession(id string, server config.ServerEntry, deps SessionDeps) (*Tab
 		rows:      terminal.DefaultRows,
 	}
 	s.Safety = mcpbridge.NewSafetyGate(s.confirmMCPAction)
-	eng.SetResponseWriter(s.writeTerminalReply)
+	eng.SetResponseWriter(s.writeShellReply)
+	s.Router.SetAgentNames(s.agentNames)
 
 	s.StartConnect()
 	return s, nil
 }
 
-// writeTerminalReply forwards emulator query replies (DSR, DA, OSC) to whichever
-// process owns the terminal: the local AI CLI PTY while running, otherwise the SSH shell.
-func (s *TabSession) writeTerminalReply(reply []byte) {
+// writeShellReply forwards emulator query replies (DSR, DA, OSC) of the shell engine to the SSH shell.
+// Agent engines reply to their own PTY.
+func (s *TabSession) writeShellReply(reply []byte) {
 	s.mu.Lock()
-	p := s.agentPTY
 	sh := s.shell
 	s.mu.Unlock()
-
-	switch {
-	case p != nil:
-		_, _ = p.Write(reply)
-	case sh != nil:
+	if sh != nil {
 		_, _ = sh.Write(reply)
 	}
 }
@@ -197,10 +188,15 @@ func (s *TabSession) StartConnect() {
 }
 
 func (s *TabSession) connectLoop(ctx context.Context, server config.ServerEntry, cols, rows int) {
-	secret, err := s.deps.Vault.Get(server.CredentialRef)
-	if err != nil {
-		s.failConnect(ctx, fmt.Sprintf("Falha ao ler credencial no cofre do SO: %v", err))
-		return
+	var secret vault.Secret
+	useSystem := server.AuthMethod == config.AuthSystemKeys || server.CredentialRef == ""
+	if server.CredentialRef != "" && server.AuthMethod != config.AuthSystemKeys {
+		var err error
+		secret, err = s.deps.Vault.Get(server.CredentialRef)
+		if err != nil {
+			s.failConnect(ctx, i18n.T("conn.vault", err))
+			return
+		}
 	}
 
 	client, err := sshx.Connect(ctx, sshx.ConnectConfig{
@@ -208,6 +204,8 @@ func (s *TabSession) connectLoop(ctx context.Context, server config.ServerEntry,
 		Port:           server.Port,
 		Username:       server.Username,
 		Secret:         secret,
+		UseSystemKeys:  useSystem,
+		KeyPath:        server.KeyPath,
 		KnownHostsPath: s.deps.Paths.KnownHostsPath(),
 		HostKeyConfirm: func(prompt sshx.HostKeyPrompt) (bool, error) {
 			return s.awaitTOFU(ctx, prompt)
@@ -220,7 +218,7 @@ func (s *TabSession) connectLoop(ctx context.Context, server config.ServerEntry,
 		if ctx.Err() != nil {
 			return
 		}
-		s.failConnect(ctx, err.Error())
+		s.failConnect(ctx, authErrorMessage(err))
 		return
 	}
 
@@ -246,7 +244,7 @@ func (s *TabSession) connectLoop(ctx context.Context, server config.ServerEntry,
 	})
 	if err != nil {
 		_ = client.Close()
-		s.failConnect(ctx, fmt.Sprintf("Falha ao abrir shell PTY remoto: %v", err))
+		s.failConnect(ctx, i18n.T("conn.shell", err))
 		return
 	}
 
@@ -298,17 +296,7 @@ func (s *TabSession) pumpSSHStream(ctx context.Context, r io.Reader) {
 	for {
 		n, err := r.Read(buf)
 		if n > 0 {
-			chunk := buf[:n]
-			s.mu.Lock()
-			holding := s.agentRunning
-			if holding {
-				_, _ = s.sshHoldBuf.Write(chunk)
-			}
-			s.mu.Unlock()
-
-			if !holding {
-				_, _ = s.Engine.Write(chunk)
-			}
+			_, _ = s.Engine.Write(buf[:n])
 		}
 		if err != nil || ctx.Err() != nil {
 			return
@@ -408,9 +396,9 @@ func (s *TabSession) onRemoteDisconnect(ctx context.Context, err error) {
 	}
 	s.state = SessionDisconnected
 	if err != nil && !errors.Is(err, io.EOF) {
-		s.errMsg = fmt.Sprintf("Sessão desconectada: %v", err)
+		s.errMsg = i18n.T("conn.disconnected", err)
 	} else {
-		s.errMsg = "Sessão SSH encerrada."
+		s.errMsg = i18n.T("conn.ended")
 	}
 	s.mu.Unlock()
 	s.invalidate()
@@ -439,195 +427,26 @@ func (s *TabSession) HandleKey(ev terminal.KeyEvent) {
 		}
 		s.Engine.ScrollToBottom()
 		s.mu.Lock()
-		p := s.agentPTY
+		fg := s.fg
 		s.mu.Unlock()
-		if p != nil {
-			_, _ = p.Write(act.Bytes)
+		if fg != nil && fg.pty != nil {
+			_, _ = fg.pty.Write(act.Bytes)
 		}
 		s.invalidate()
 
+	case terminal.ActionEscalateAgent:
+		s.escalateForeground()
+
 	case terminal.ActionUpdateCompose, terminal.ActionCancelCompose:
+		s.mu.Lock()
+		s.validationShown = act.Validation == terminal.ValidationNeedAgentOrPrompt
+		s.mu.Unlock()
 		s.invalidate()
 
 	case terminal.ActionInvokeAI:
 		s.Engine.ScrollToBottom()
 		go s.launchAgent(act.Command)
 		s.invalidate()
-	}
-}
-
-// launchAgent runs entirely off the UI thread: bridge startup, workspace/MCP config writes,
-// PATH lookup, PTY spawn, output pumping, and cleanup.
-func (s *TabSession) launchAgent(cmd terminal.AtCommand) {
-	s.mu.Lock()
-	client := s.sshClient
-	cols, rows := s.cols, s.rows
-	server := s.Server
-	s.mu.Unlock()
-
-	if client == nil || client.IsClosed() {
-		s.Router.OnAgentExited()
-		_, _ = s.Engine.Write([]byte("\r\n\x1b[31m[aish: conecte ao servidor SSH antes de invocar @]\x1b[0m\r\n"))
-		s.invalidate()
-		return
-	}
-
-	agentName := strings.TrimSpace(cmd.Agent)
-	if agentName == "" {
-		agentName = strings.TrimSpace(server.DefaultAgent)
-	}
-	if agentName == "" && s.deps.Profiles != nil {
-		agentName = s.deps.Profiles.DefaultAgent
-	}
-
-	agentCtx, agentCancel := context.WithCancel(s.tabCtx)
-	bridge, err := mcpbridge.New(mcpbridge.Config{
-		Remote:    client,
-		Safety:    s.Safety,
-		Workspace: s.Workspace,
-		AgentName: agentName,
-		GetPWD:    s.Engine.PWD,
-	})
-	if err != nil {
-		agentCancel()
-		s.finishAgentWithError(fmt.Sprintf("falha ao criar ponte MCP: %v", err))
-		return
-	}
-	if err := bridge.StartHTTP(); err != nil {
-		agentCancel()
-		s.finishAgentWithError(fmt.Sprintf("falha ao iniciar ponte MCP loopback: %v", err))
-		return
-	}
-
-	exePath, _ := os.Executable()
-	wsCtx := config.WorkspaceContext{
-		ServerName:          server.Name,
-		ServerHost:          server.Host,
-		ServerPort:          server.Port,
-		ServerUser:          server.Username,
-		RemoteCWD:           s.Engine.PWD(),
-		ReadOnly:            !s.Safety.IsWriteAllowed(),
-		RecentTerminalLines: s.Engine.RecentLines(config.MaxWorkspaceTerminalLines),
-	}
-
-	resolved, err := s.Workspace.PrepareInvocation(s.deps.Profiles, agentName, wsCtx, config.InvocationParams{
-		Prompt:     cmd.Prompt,
-		MCPURL:     bridge.URL(),
-		MCPToken:   bridge.Token(),
-		AishBinary: exePath,
-	})
-	if err != nil {
-		_ = bridge.Close(context.Background())
-		agentCancel()
-		s.finishAgentWithError(fmt.Sprintf("perfil @%s inválido: %v", agentName, err))
-		return
-	}
-	if resolved.Cleanup != nil {
-		defer resolved.Cleanup()
-	}
-
-	modeTag := "READ-ONLY"
-	if s.Safety.IsWriteAllowed() {
-		modeTag = "WRITE"
-	}
-	header := fmt.Sprintf("\r\n\x1b[38;2;59;130;246m[aish → @%s (%s)]\x1b[0m %s\r\n", resolved.ProfileName, modeTag, cmd.Prompt)
-	_, _ = s.Engine.Write([]byte(header))
-
-	ptySess, err := ptyx.Spawn(agentCtx, ptyx.SpawnOptions{
-		Command: resolved.Command,
-		Args:    resolved.Args,
-		Dir:     s.Workspace.Dir(),
-		Env:     resolved.Env,
-		Cols:    cols,
-		Rows:    rows,
-	})
-	if err != nil {
-		_ = bridge.Close(context.Background())
-		agentCancel()
-		s.finishAgentWithError(fmt.Sprintf("não foi possível executar CLI %q: %v", resolved.Command, err))
-		return
-	}
-
-	s.mu.Lock()
-	s.agentRunning = true
-	s.activeAgent = resolved.ProfileName
-	s.agentPTY = ptySess
-	s.agentBridge = bridge
-	s.agentCancel = agentCancel
-	s.agentCleanup = resolved.Cleanup
-	s.mu.Unlock()
-	s.invalidate()
-
-	buf := make([]byte, 16*1024)
-	for {
-		n, readErr := ptySess.Read(buf)
-		if n > 0 {
-			_, _ = s.Engine.Write(buf[:n])
-		}
-		if readErr != nil {
-			break
-		}
-	}
-
-	_ = ptySess.Wait()
-	_ = ptySess.Close()
-
-	closeCtx, closeCancel := context.WithTimeout(context.Background(), 2*time.Second)
-	_ = bridge.Close(closeCtx)
-	closeCancel()
-	agentCancel()
-
-	s.mu.Lock()
-	s.agentRunning = false
-	s.activeAgent = ""
-	s.agentPTY = nil
-	s.agentBridge = nil
-	s.agentCancel = nil
-	heldSSH := append([]byte(nil), s.sshHoldBuf.Bytes()...)
-	s.sshHoldBuf.Reset()
-	sh := s.shell
-	s.mu.Unlock()
-
-	s.Router.OnAgentExited()
-	if s.tabCtx.Err() != nil {
-		return
-	}
-
-	footer := fmt.Sprintf("\r\n\x1b[90m[aish: @%s concluído — retornando ao SSH]\x1b[0m\r\n", resolved.ProfileName)
-	_, _ = s.Engine.Write([]byte(footer))
-	if len(heldSSH) > 0 {
-		_, _ = s.Engine.Write(heldSSH)
-	}
-	if sh != nil {
-		_, _ = sh.Write([]byte("\r"))
-	}
-	s.invalidate()
-}
-
-func (s *TabSession) finishAgentWithError(msg string) {
-	s.Router.OnAgentExited()
-	_, _ = s.Engine.Write([]byte(fmt.Sprintf("\r\n\x1b[31m[aish: %s]\x1b[0m\r\n", msg)))
-	s.mu.Lock()
-	sh := s.shell
-	s.mu.Unlock()
-	if sh != nil {
-		_, _ = sh.Write([]byte("\r"))
-	}
-	s.invalidate()
-}
-
-// StopAgent interrupts the currently attached local AI CLI process, if any.
-func (s *TabSession) StopAgent() {
-	s.mu.Lock()
-	cancel := s.agentCancel
-	p := s.agentPTY
-	s.mu.Unlock()
-
-	if cancel != nil {
-		cancel()
-	}
-	if p != nil {
-		_ = p.Close()
 	}
 }
 
@@ -644,15 +463,18 @@ func (s *TabSession) Resize(cols, rows int) {
 	s.cols = cols
 	s.rows = rows
 	sh := s.shell
-	p := s.agentPTY
+	agents := append([]*AgentSession(nil), s.agents...)
 	s.mu.Unlock()
 
 	s.Engine.Resize(cols, rows)
 	if sh != nil {
 		_ = sh.Resize(cols, rows)
 	}
-	if p != nil {
-		_ = p.Resize(cols, rows)
+	for _, ag := range agents {
+		ag.Engine.Resize(cols, rows)
+		if ag.pty != nil {
+			_ = ag.pty.Resize(cols, rows)
+		}
 	}
 }
 
@@ -660,7 +482,11 @@ func (s *TabSession) Resize(cols, rows int) {
 func (s *TabSession) StatusSnapshot() (state SessionState, errMsg string, agentRunning bool, activeAgent string, tofu *PendingTOFU, approval *PendingApproval) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.state, s.errMsg, s.agentRunning, s.activeAgent, s.pendingTOFU, s.pendingApproval
+	running, name := s.fg != nil, ""
+	if s.fg != nil {
+		name = s.fg.Name
+	}
+	return s.state, s.errMsg, running, name, s.pendingTOFU, s.pendingApproval
 }
 
 // Close terminates active AI processes, tears down SSH/MCP channels, and deletes the ephemeral TabWorkspace.
@@ -675,26 +501,15 @@ func (s *TabSession) Close() {
 		s.pendingApproval.Resolve(false, "")
 		s.pendingApproval = nil
 	}
-	p := s.agentPTY
-	br := s.agentBridge
-	cleanupFn := s.agentCleanup
-	s.agentCleanup = nil
+	agents := append([]*AgentSession(nil), s.agents...)
 	sh := s.shell
 	cl := s.sshClient
 	s.shell = nil
 	s.sshClient = nil
 	s.mu.Unlock()
 
-	if cleanupFn != nil {
-		cleanupFn()
-	}
-	if p != nil {
-		_ = p.Close()
-	}
-	if br != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
-		_ = br.Close(ctx)
-		cancel()
+	for _, ag := range agents {
+		ag.shutdown()
 	}
 	if sh != nil {
 		_ = sh.Close()
@@ -712,4 +527,43 @@ func (s *TabSession) invalidate() {
 	if s.deps.Invalidate != nil {
 		s.deps.Invalidate()
 	}
+}
+
+// authErrorMessage converts connection errors into localized, user-facing text.
+func authErrorMessage(err error) string {
+	var ae *sshx.AuthError
+	if errors.As(err, &ae) {
+		if len(ae.Tried) == 0 && len(ae.Skipped) == 0 {
+			return i18n.T("auth.none")
+		}
+		var tried []string
+		for _, t := range ae.Tried {
+			if t == "ssh-agent" {
+				t = i18n.T("auth.src.agent")
+			}
+			tried = append(tried, t)
+		}
+		for _, t := range ae.Skipped {
+			tried = append(tried, strings.Replace(t, "(requires passphrase)", "("+i18n.T("auth.src.passphrase")+")", 1))
+		}
+		return i18n.T("auth.failed", strings.Join(tried, ", "))
+	}
+	return err.Error()
+}
+
+// composeHint returns the localized hint shown in the compose bar for the current text.
+func (s *TabSession) composeHint(c terminal.ComposeState) string {
+	s.mu.Lock()
+	shown := s.validationShown
+	s.mu.Unlock()
+	if shown {
+		return i18n.T("compose.validation")
+	}
+	if sug := terminal.AgentSuggestions(c.Text, s.agentNames()); len(sug) > 0 {
+		return i18n.T("compose.agents", strings.Join(sug, ", "))
+	}
+	if utf8.RuneCountInString(c.Text) <= 1 {
+		return i18n.T("compose.hint.example")
+	}
+	return i18n.T("compose.hint.run")
 }

@@ -5,9 +5,11 @@ import (
 	"context"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -46,22 +48,44 @@ func TestLocalPTYSpawnDirEnvANSIAndResize(t *testing.T) {
 		t.Fatalf("Resize failed: %v", err)
 	}
 
-	var out bytes.Buffer
-	buf := make([]byte, 4096)
-	for {
-		n, readErr := sess.Read(buf)
-		if n > 0 {
-			out.Write(buf[:n])
-		}
-		if readErr != nil {
-			if readErr != io.EOF {
-				// On Linux /dev/ptmx returns EIO once slave side closes.
-				if runtime.GOOS == "windows" && !strings.Contains(out.String(), "pty_ok_2026") {
-					t.Fatalf("unexpected Read error: %v", readErr)
-				}
+	// Read in a goroutine so a PTY that never delivers EOF/EIO fails with a clear message instead of hanging.
+	var (
+		mu  sync.Mutex
+		out bytes.Buffer
+	)
+	readDone := make(chan error, 1)
+	go func() {
+		buf := make([]byte, 4096)
+		for {
+			n, readErr := sess.Read(buf)
+			if n > 0 {
+				mu.Lock()
+				out.Write(buf[:n])
+				mu.Unlock()
 			}
-			break
+			if readErr != nil {
+				readDone <- readErr
+				return
+			}
 		}
+	}()
+	select {
+	case readErr := <-readDone:
+		mu.Lock()
+		got := out.String()
+		mu.Unlock()
+		// On Linux /dev/ptmx returns EIO once the slave side closes.
+		if readErr != io.EOF && runtime.GOOS == "windows" && !strings.Contains(got, "pty_ok_2026") {
+			t.Fatalf("unexpected Read error: %v", readErr)
+		}
+	case <-time.After(10 * time.Second):
+		mu.Lock()
+		got := out.String()
+		mu.Unlock()
+		_, lookErr := exec.LookPath(cmd)
+		_ = sess.Close()
+		t.Fatalf("timed out after 10s reading PTY output (no EOF/EIO). command=%q args=%q exists=%v (lookup err=%v); partial output=%q",
+			cmd, args, lookErr == nil, lookErr, got)
 	}
 
 	if err := sess.Wait(); err != nil {

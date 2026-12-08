@@ -2,8 +2,8 @@ package ui
 
 import (
 	"fmt"
+	"github.com/matheusmota/aish/internal/i18n"
 	"image"
-	"os"
 	"strconv"
 	"strings"
 
@@ -27,20 +27,19 @@ type ServerModal struct {
 	portEd         widget.Editor
 	userEd         widget.Editor
 	passwordEd     widget.Editor
-	keyPathEd      widget.Editor
-	passphraseEd   widget.Editor
 	defaultAgentEd widget.Editor
+	keyPathEd      widget.Editor
 
 	selectedColor string
 	authMethod    config.AuthMethod
 	errMsg        string
 
-	colorBtns [8]widget.Clickable
-	authPwBtn widget.Clickable
-	authPkBtn widget.Clickable
-	saveBtn   widget.Clickable
-	cancelBtn widget.Clickable
-	backdrop  widget.Clickable
+	colorBtns  [8]widget.Clickable
+	authPwBtn  widget.Clickable
+	authSysBtn widget.Clickable
+	saveBtn    widget.Clickable
+	cancelBtn  widget.Clickable
+	backdrop   widget.Clickable
 }
 
 func newServerModal() ServerModal {
@@ -52,10 +51,8 @@ func newServerModal() ServerModal {
 	m.userEd.SingleLine = true
 	m.passwordEd.SingleLine = true
 	m.passwordEd.Mask = '•'
-	m.keyPathEd.SingleLine = true
-	m.passphraseEd.SingleLine = true
-	m.passphraseEd.Mask = '•'
 	m.defaultAgentEd.SingleLine = true
+	m.keyPathEd.SingleLine = true
 	return m
 }
 
@@ -69,11 +66,10 @@ func (m *ServerModal) OpenAdd(defaultAgent string) {
 	m.portEd.SetText("22")
 	m.userEd.SetText("root")
 	m.passwordEd.SetText("")
-	m.keyPathEd.SetText("")
-	m.passphraseEd.SetText("")
 	m.selectedColor = ServerColorPalette[0]
 	m.authMethod = config.AuthPassword
 	m.defaultAgentEd.SetText(defaultAgent)
+	m.keyPathEd.SetText("")
 	m.errMsg = ""
 }
 
@@ -87,14 +83,13 @@ func (m *ServerModal) OpenEdit(srv config.ServerEntry) {
 	m.portEd.SetText(strconv.Itoa(srv.Port))
 	m.userEd.SetText(srv.Username)
 	m.passwordEd.SetText("")
-	m.keyPathEd.SetText("")
-	m.passphraseEd.SetText("")
 	m.selectedColor = srv.Color
 	if m.selectedColor == "" {
 		m.selectedColor = ServerColorPalette[0]
 	}
 	m.authMethod = srv.AuthMethod
 	m.defaultAgentEd.SetText(srv.DefaultAgent)
+	m.keyPathEd.SetText(srv.KeyPath)
 	m.errMsg = ""
 }
 
@@ -102,7 +97,6 @@ func (m *ServerModal) OpenEdit(srv config.ServerEntry) {
 func (m *ServerModal) Close() {
 	m.Visible = false
 	m.passwordEd.SetText("")
-	m.passphraseEd.SetText("")
 	m.errMsg = ""
 }
 
@@ -127,8 +121,8 @@ func (m *ServerModal) Layout(
 		m.authMethod = config.AuthPassword
 		m.errMsg = ""
 	}
-	if m.authPkBtn.Clicked(gtx) {
-		m.authMethod = config.AuthPrivateKey
+	if m.authSysBtn.Clicked(gtx) {
+		m.authMethod = config.AuthSystemKeys
 		m.errMsg = ""
 	}
 	if m.saveBtn.Clicked(gtx) {
@@ -161,9 +155,9 @@ func (m *ServerModal) Layout(
 
 		macro := op.Record(gtx.Ops)
 		dims := layout.UniformInset(unit.Dp(18)).Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-			title := "Adicionar Servidor SSH"
+			title := i18n.T("server.add")
 			if m.EditingID != "" {
-				title = "Editar Servidor SSH"
+				title = i18n.T("server.edit")
 			}
 			return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -173,13 +167,13 @@ func (m *ServerModal) Layout(
 				}),
 				// Nome
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return fieldBlock(gtx, fonts, "Nome", func(gtx layout.Context) layout.Dimensions {
-						return drawTextInput(gtx, fonts, &m.nameEd, "Ex: Prod Nginx 01", unit.Sp(13))
+					return fieldBlock(gtx, fonts, i18n.T("server.name"), func(gtx layout.Context) layout.Dimensions {
+						return drawTextInput(gtx, fonts, &m.nameEd, i18n.T("server.name.ph"), unit.Sp(13))
 					})
 				}),
 				// Paleta de Cor
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return fieldBlock(gtx, fonts, "Cor da Aba", func(gtx layout.Context) layout.Dimensions {
+					return fieldBlock(gtx, fonts, i18n.T("server.color"), func(gtx layout.Context) layout.Dimensions {
 						var kids []layout.FlexChild
 						for i, hexCol := range ServerColorPalette {
 							idx := i
@@ -187,14 +181,13 @@ func (m *ServerModal) Layout(
 							selected := strings.EqualFold(m.selectedColor, hexCol)
 							kids = append(kids, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								return layout.Inset{Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-									return m.colorBtns[idx].Layout(gtx, func(gtx layout.Context) layout.Dimensions {
+									return clickable(gtx, &m.colorBtns[idx], func(gtx layout.Context) layout.Dimensions {
 										sz := gtx.Dp(unit.Dp(22))
 										box := image.Rect(0, 0, sz, sz)
-										fillRect(gtx.Ops, box, swCol)
 										if selected {
-											strokeRect(gtx.Ops, box, colTextPrimary, 2)
+											drawBox(gtx, box, swCol, colTextPrimary)
 										} else {
-											strokeRect(gtx.Ops, box, colBorder, 1)
+											drawBox(gtx, box, swCol, colBorder)
 										}
 										return layout.Dimensions{Size: image.Pt(sz, sz)}
 									})
@@ -210,13 +203,13 @@ func (m *ServerModal) Layout(
 						return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 							layout.Flexed(0.72, func(gtx layout.Context) layout.Dimensions {
 								return layout.Inset{Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-									return labeledWidget(gtx, fonts, "IP ou Host", func(gtx layout.Context) layout.Dimensions {
+									return labeledWidget(gtx, fonts, i18n.T("server.host"), func(gtx layout.Context) layout.Dimensions {
 										return drawTextInput(gtx, fonts, &m.hostEd, "203.0.113.10", unit.Sp(13))
 									})
 								})
 							}),
 							layout.Flexed(0.28, func(gtx layout.Context) layout.Dimensions {
-								return labeledWidget(gtx, fonts, "Porta", func(gtx layout.Context) layout.Dimensions {
+								return labeledWidget(gtx, fonts, i18n.T("server.port"), func(gtx layout.Context) layout.Dimensions {
 									return drawTextInput(gtx, fonts, &m.portEd, "22", unit.Sp(13))
 								})
 							}),
@@ -225,31 +218,29 @@ func (m *ServerModal) Layout(
 				}),
 				// Usuário
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return fieldBlock(gtx, fonts, "Usuário SSH", func(gtx layout.Context) layout.Dimensions {
+					return fieldBlock(gtx, fonts, i18n.T("server.user"), func(gtx layout.Context) layout.Dimensions {
 						return drawTextInput(gtx, fonts, &m.userEd, "ubuntu", unit.Sp(13))
 					})
 				}),
 				// Método de Autenticação
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return fieldBlock(gtx, fonts, "Autenticação (salva no Cofre do SO)", func(gtx layout.Context) layout.Dimensions {
-						pwActive := m.authMethod == config.AuthPassword
+					return fieldBlock(gtx, fonts, i18n.T("server.auth"), func(gtx layout.Context) layout.Dimensions {
 						pwBg, pkBg := colBgInput, colBgInput
 						pwBorder, pkBorder := colBorder, colBorder
-						if pwActive {
-							pwBg = colBgHover
-							pwBorder = colAccentBlue
-						} else {
-							pkBg = colBgHover
-							pkBorder = colAccentBlue
+						switch m.authMethod {
+						case config.AuthPassword:
+							pwBg, pwBorder = colBgHover, colAccentBlue
+						case config.AuthSystemKeys:
+							pkBg, pkBorder = colBgHover, colAccentBlue
 						}
 						return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 								return layout.Inset{Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-									return drawFlatButton(gtx, fonts, &m.authPwBtn, "Senha", unit.Sp(12), pwBg, colBgHover, colTextPrimary, pwBorder, unit.Dp(12), unit.Dp(6))
+									return drawFlatButton(gtx, fonts, &m.authPwBtn, i18n.T("server.auth.password"), unit.Sp(12), pwBg, colBgHover, colTextPrimary, pwBorder, unit.Dp(12), unit.Dp(6))
 								})
 							}),
 							layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-								return drawFlatButton(gtx, fonts, &m.authPkBtn, "Chave Privada", unit.Sp(12), pkBg, colBgHover, colTextPrimary, pkBorder, unit.Dp(12), unit.Dp(6))
+								return drawFlatButton(gtx, fonts, &m.authSysBtn, i18n.T("server.auth.system"), unit.Sp(12), pkBg, colBgHover, colTextPrimary, pkBorder, unit.Dp(12), unit.Dp(6))
 							}),
 						)
 					})
@@ -257,35 +248,36 @@ func (m *ServerModal) Layout(
 				// Campos específicos de Senha vs Chave Privada
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 					if m.authMethod == config.AuthPassword {
-						ph := "Senha SSH"
+						ph := i18n.T("server.password")
 						if m.EditingID != "" && m.Existing.AuthMethod == config.AuthPassword {
-							ph = "(deixe em branco para manter a senha atual)"
+							ph = i18n.T("server.password.keep")
 						}
-						return fieldBlock(gtx, fonts, "Senha", func(gtx layout.Context) layout.Dimensions {
+						return fieldBlock(gtx, fonts, i18n.T("server.auth.password"), func(gtx layout.Context) layout.Dimensions {
 							return drawTextInput(gtx, fonts, &m.passwordEd, ph, unit.Sp(13))
 						})
 					}
-					keyPH := "Caminho da chave (ex: C:\\Users\\voce\\.ssh\\id_ed25519 ou ~/.ssh/id_ed25519)"
-					if m.EditingID != "" && m.Existing.AuthMethod == config.AuthPrivateKey {
-						keyPH = "(deixe em branco para manter a chave atual no cofre)"
+					hint := i18n.T("server.auth.system.hint")
+					if m.authMethod == config.AuthPrivateKey {
+						hint = i18n.T("server.auth.key.stored")
+					}
+					if m.authMethod == config.AuthPrivateKey {
+						return drawLabel(gtx, fonts, fonts.UI, unit.Sp(12), colTextDim, hint, 3)
 					}
 					return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return fieldBlock(gtx, fonts, "Arquivo de Chave Privada (PEM / OpenSSH)", func(gtx layout.Context) layout.Dimensions {
-								return drawTextInput(gtx, fonts, &m.keyPathEd, keyPH, unit.Sp(12))
-							})
+							return drawLabel(gtx, fonts, fonts.UI, unit.Sp(12), colTextDim, hint, 4)
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return fieldBlock(gtx, fonts, "Passphrase da Chave (opcional)", func(gtx layout.Context) layout.Dimensions {
-								return drawTextInput(gtx, fonts, &m.passphraseEd, "Opcional", unit.Sp(13))
+							return fieldBlock(gtx, fonts, i18n.T("server.keypath"), func(gtx layout.Context) layout.Dimensions {
+								return drawTextInput(gtx, fonts, &m.keyPathEd, i18n.T("server.keypath.ph"), unit.Sp(13))
 							})
 						}),
 					)
 				}),
 				// Agente IA padrão (texto livre)
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					return fieldBlock(gtx, fonts, "Agente CLI Padrão ao digitar @", func(gtx layout.Context) layout.Dimensions {
-						return drawTextInput(gtx, fonts, &m.defaultAgentEd, "agy, claude, codex...", unit.Sp(13))
+					return fieldBlock(gtx, fonts, i18n.T("server.agent"), func(gtx layout.Context) layout.Dimensions {
+						return drawTextInput(gtx, fonts, &m.defaultAgentEd, i18n.T("server.agent.ph"), unit.Sp(13))
 					})
 				}),
 				// Erro
@@ -305,11 +297,11 @@ func (m *ServerModal) Layout(
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							return layout.Inset{Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return drawFlatButton(gtx, fonts, &m.cancelBtn, "Cancelar", unit.Sp(13), colBgInput, colBgHover, colTextMuted, colBorder, unit.Dp(14), unit.Dp(7))
+								return drawFlatButton(gtx, fonts, &m.cancelBtn, i18n.T("delete.cancel"), unit.Sp(13), colBgInput, colBgHover, colTextMuted, colBorder, unit.Dp(14), unit.Dp(7))
 							})
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-							return drawFlatButton(gtx, fonts, &m.saveBtn, "Salvar Servidor", unit.Sp(13), colAccentBlue, colBorderFocus, colTextPrimary, colAccentBlue, unit.Dp(16), unit.Dp(7))
+							return drawFlatButton(gtx, fonts, &m.saveBtn, i18n.T("server.save"), unit.Sp(13), colAccentBlue, colBorderFocus, colTextPrimary, colAccentBlue, unit.Dp(16), unit.Dp(7))
 						}),
 					)
 				}),
@@ -318,8 +310,7 @@ func (m *ServerModal) Layout(
 		call := macro.Stop()
 
 		box := image.Rectangle{Max: dims.Size}
-		fillRect(gtx.Ops, box, colBgModal)
-		strokeRect(gtx.Ops, box, colBorder, 1)
+		drawBox(gtx, box, colBgModal, colBorder)
 		call.Add(gtx.Ops)
 		return dims
 	})
@@ -341,12 +332,12 @@ func (m *ServerModal) submit(catalog *config.CatalogStore, v vault.Vault) (confi
 	if portStr != "" {
 		parsed, err := strconv.Atoi(portStr)
 		if err != nil || parsed < 1 || parsed > 65535 {
-			return config.ServerEntry{}, fmt.Errorf("porta inválida (use 1 a 65535)")
+			return config.ServerEntry{}, fmt.Errorf("%s", i18n.T("server.err.port"))
 		}
 		port = parsed
 	}
 	if user == "" {
-		return config.ServerEntry{}, fmt.Errorf("informe o usuário SSH")
+		return config.ServerEntry{}, fmt.Errorf("%s", i18n.T("server.err.user"))
 	}
 
 	credRef := m.Existing.CredentialRef
@@ -365,24 +356,18 @@ func (m *ServerModal) submit(catalog *config.CatalogStore, v vault.Vault) (confi
 			needVaultWrite = true
 		}
 	case config.AuthPrivateKey:
-		keyPath := expandHomePath(strings.TrimSpace(m.keyPathEd.Text()))
-		passphrase := m.passphraseEd.Text()
-		if keyPath == "" {
-			if m.EditingID == "" || m.Existing.AuthMethod != config.AuthPrivateKey {
-				return config.ServerEntry{}, fmt.Errorf("informe o caminho do arquivo de chave privada")
-			}
-		} else {
-			pemBytes, err := os.ReadFile(keyPath)
-			if err != nil {
-				return config.ServerEntry{}, fmt.Errorf("erro ao ler chave privada %q: %v", keyPath, err)
-			}
-			secret = vault.NewPrivateKeySecret(string(pemBytes), passphrase)
-			clear(pemBytes)
-			needVaultWrite = true
+		// Existing entries keep their stored key; new ones cannot be created from the UI.
+		if m.EditingID == "" || m.Existing.AuthMethod != config.AuthPrivateKey {
+			return config.ServerEntry{}, fmt.Errorf("unsupported auth method")
 		}
+	case config.AuthSystemKeys:
+		credRef = ""
 	}
 
 	createdNewRef := false
+	if m.authMethod == config.AuthSystemKeys && m.Existing.CredentialRef != "" {
+		_ = v.Delete(m.Existing.CredentialRef)
+	}
 	if needVaultWrite {
 		if credRef != "" {
 			if err := v.Set(credRef, secret); err != nil {
@@ -408,6 +393,7 @@ func (m *ServerModal) submit(catalog *config.CatalogStore, v vault.Vault) (confi
 		AuthMethod:    m.authMethod,
 		CredentialRef: credRef,
 		DefaultAgent:  strings.TrimSpace(m.defaultAgentEd.Text()),
+		KeyPath:       m.systemKeyPath(),
 	}
 
 	if m.EditingID == "" {
@@ -421,15 +407,6 @@ func (m *ServerModal) submit(catalog *config.CatalogStore, v vault.Vault) (confi
 		return saved, nil
 	}
 	return catalog.UpdateServer(entry)
-}
-
-func expandHomePath(p string) string {
-	if strings.HasPrefix(p, "~/") || strings.HasPrefix(p, "~\\") {
-		if home, err := os.UserHomeDir(); err == nil && home != "" {
-			return home + p[1:]
-		}
-	}
-	return p
 }
 
 func fieldBlock(gtx layout.Context, fonts Fonts, label string, w layout.Widget) layout.Dimensions {
@@ -481,16 +458,16 @@ func (tm *TOFUModal) Layout(gtx layout.Context, fonts Fonts, pending *PendingTOF
 		cardW = full.X - 32
 	}
 
-	title := "Verificar Chave SSH do Servidor (Primeira Conexão)"
+	title := i18n.T("tofu.title.new")
 	titleCol := colTextPrimary
-	desc := "Este host ainda não consta em known_hosts. Confirme a impressão digital antes de conectar:"
-	acceptLabel := "Confiar e Conectar"
+	desc := i18n.T("tofu.desc.new")
+	acceptLabel := i18n.T("tofu.accept.new")
 	acceptBg := colAccentBlue
 	if pending.Prompt.IsMismatch {
-		title = "ALERTA: Chave SSH Divergente Detectada!"
+		title = i18n.T("tofu.title.changed")
 		titleCol = colDanger
-		desc = "A chave pública apresentada pelo servidor MUDOU em relação ao registro salvo (possível interceptação MITM ou reinstalação do host):"
-		acceptLabel = "Substituir Chave e Conectar"
+		desc = i18n.T("tofu.desc.changed")
+		acceptLabel = i18n.T("tofu.accept.changed")
 		acceptBg = colDanger
 	}
 
@@ -512,7 +489,7 @@ func (tm *TOFUModal) Layout(gtx layout.Context, fonts Fonts, pending *PendingTOF
 					})
 				}),
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					info := fmt.Sprintf("Host: %s (%s)\nTipo: %s\nFingerprint: %s",
+					info := i18n.T("tofu.info",
 						pending.Prompt.Hostname,
 						pending.Prompt.RemoteAddr,
 						pending.Prompt.KeyType,
@@ -535,7 +512,7 @@ func (tm *TOFUModal) Layout(gtx layout.Context, fonts Fonts, pending *PendingTOF
 						layout.Flexed(1, func(gtx layout.Context) layout.Dimensions { return layout.Dimensions{} }),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 							return layout.Inset{Right: unit.Dp(8)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-								return drawFlatButton(gtx, fonts, &tm.rejectBtn, "Cancelar Conexão", unit.Sp(12), colBgInput, colBgHover, colTextMuted, colBorder, unit.Dp(12), unit.Dp(7))
+								return drawFlatButton(gtx, fonts, &tm.rejectBtn, i18n.T("tofu.reject"), unit.Sp(12), colBgInput, colBgHover, colTextMuted, colBorder, unit.Dp(12), unit.Dp(7))
 							})
 						}),
 						layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -548,9 +525,16 @@ func (tm *TOFUModal) Layout(gtx layout.Context, fonts Fonts, pending *PendingTOF
 		call := macro.Stop()
 
 		box := image.Rectangle{Max: dims.Size}
-		fillRect(gtx.Ops, box, colBgModal)
-		strokeRect(gtx.Ops, box, titleCol, 1)
+		drawBox(gtx, box, colBgModal, titleCol)
 		call.Add(gtx.Ops)
 		return dims
 	})
+}
+
+// systemKeyPath returns the optional key file path; only the system keys method uses it.
+func (m *ServerModal) systemKeyPath() string {
+	if m.authMethod != config.AuthSystemKeys {
+		return ""
+	}
+	return strings.TrimSpace(m.keyPathEd.Text())
 }

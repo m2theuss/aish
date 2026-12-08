@@ -472,6 +472,10 @@ func (r *ProfileRegistry) Resolve(agentName string, params InvocationParams) (Re
 		rawArgs = profile.ContinueArgs
 	}
 
+	if strings.TrimSpace(params.Prompt) == "" {
+		rawArgs = dropEmptyPromptArgs(rawArgs)
+	}
+
 	args := make([]string, len(rawArgs))
 	for i, rawArg := range rawArgs {
 		expanded, err := expandTemplateString(rawArg, values)
@@ -665,6 +669,34 @@ func cloneProfile(p CLIProfile) CLIProfile {
 		for k, v := range p.Env {
 			out.Env[k] = v
 		}
+	}
+	return out
+}
+
+// dropEmptyPromptArgs removes the prompt placeholder (and the prompt flag directly before it) so an agent
+// started without text opens as a plain interactive session instead of receiving an empty argument.
+func dropEmptyPromptArgs(args []string) []string {
+	out := make([]string, 0, len(args))
+	for _, a := range args {
+		if a == "{{prompt}}" {
+			if n := len(out); n > 0 && (out[n-1] == "-i" || out[n-1] == "--prompt") {
+				out = out[:n-1]
+			}
+			continue
+		}
+		out = append(out, a)
+	}
+	return out
+}
+
+// Names returns the configured agent names in declaration order.
+func (r *ProfileRegistry) Names() []string {
+	if r == nil {
+		return nil
+	}
+	out := make([]string, 0, len(r.Profiles))
+	for _, p := range r.Profiles {
+		out = append(out, p.Name)
 	}
 	return out
 }
