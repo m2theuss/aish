@@ -112,7 +112,7 @@ func NewApp(paths config.AppPaths, catalog *config.CatalogStore, profiles *confi
 	return a
 }
 
-// CloseAllTabs cleanly terminates all open sessions and deletes their ephemeral workspaces.
+// CloseAllTabs cleanly terminates all open sessions and deletes their temporary workspaces.
 func (a *App) CloseAllTabs() {
 	for _, t := range a.tabs {
 		t.session.Close()

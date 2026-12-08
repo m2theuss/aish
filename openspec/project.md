@@ -7,9 +7,9 @@ O `aish` é um cliente SSH desktop ultra-leve, com interface escura e minimalist
 ## Princípios e Restrições Inegociáveis
 
 1. **Zero-Footprint Remoto:** Nenhuma instalação de agente, daemon, script ou binário no servidor remoto. Toda inspeção, execução e edição opera exclusivamente sobre os protocolos padrão SSH e SFTP.
-2. **Agnosticismo de IA e Workspace Efêmero por Aba:** Nenhum acoplamento a provedor ou modelo específico. O `aish` atua como hospedeiro de uma ponte local **MCP (Model Context Protocol)** em memória via `github.com/modelcontextprotocol/go-sdk/mcp` e executa qualquer CLI local (`claude`, `gemini`, `codex`, `opencode` ou customizado) dentro de um diretório temporário exclusivo da aba (`cmd.Dir`), mantendo `CLAUDE.md`, `GEMINI.md` e `AGENTS.md` sincronizados com o contexto remoto e a trilha de ações MCP.
+2. **Agnosticismo de IA e Workspace Temporário por Aba:** Nenhum acoplamento a provedor ou modelo específico. O `aish` atua como hospedeiro de uma ponte local **MCP (Model Context Protocol)** em memória via `github.com/modelcontextprotocol/go-sdk/mcp` e executa qualquer CLI local (`claude`, `gemini`, `codex`, `opencode` ou customizado) dentro de um diretório temporário exclusivo da aba (`cmd.Dir`), mantendo `CLAUDE.md`, `GEMINI.md` e `AGENTS.md` sincronizados com o contexto remoto e a trilha de ações MCP.
 3. **Leveza e Performance:**
-   - Binário único enxuto (`< 25 MB`, `CGO_ENABLED=0`).
+   - Binário único enxuto (`< 25 MB` no Windows, `CGO_ENABLED=0`; no Linux o build usa cgo e depende das bibliotecas gráficas do sistema).
    - Baixo consumo de memória (`< 80 MB` em repouso), sem empacotar Chromium nem depender de WebView.
    - Abertura direta e instantânea (sem tela de login/PIN) e renderização do terminal a **60 FPS** nativamente no Windows 10/11 e Linux.
 4. **Segurança por Padrão:**
@@ -23,14 +23,14 @@ O `aish` é um cliente SSH desktop ultra-leve, com interface escura e minimalist
 
 | Camada | Tecnologia | Observações |
 | :--- | :--- | :--- |
-| **Linguagem / Runtime** | Go `1.25.1` (`github.com/matheusmota/aish`) | `CGO_ENABLED=0`; goroutines para multiplexar UI, SSH, SFTP, PTY e MCP. |
+| **Linguagem / Runtime** | Go `1.25.1` (`github.com/matheusmota/aish`) | `CGO_ENABLED=0` no Windows e `CGO_ENABLED=1` no Linux (backends X11/Wayland do Gio); goroutines para multiplexar UI, SSH, SFTP, PTY e MCP. |
 | **Interface Gráfica** | `gioui.org` (Gio) | UI GPU nativa (*immediate-mode*), backends D3D11/OpenGL/Vulkan/Wayland/X11. |
 | **Emulação VT100/ANSI** | `github.com/charmbracelet/x/vt` | Go puro; TrueColor, scrollback configurável (5.000 linhas), `OSC 7`, *alternate screen* e *damage tracking*. |
 | **SSH & SFTP** | `golang.org/x/crypto/ssh` + `github.com/pkg/sftp` | Go puro, multiplexação de canais sobre uma única conexão `*ssh.Client`. |
 | **PTY Local (Agentes CLI)** | `github.com/aymanbagabas/go-pty` | Abstração Go pura sobre **ConPTY** (Windows 10/11) e `/dev/ptmx` (Linux). |
 | **Ponte Local para IA** | `github.com/modelcontextprotocol/go-sdk/mcp` | Streamable HTTP em `127.0.0.1` + Bearer Token + suporte Stdio e arquivos de workspace por CLI. |
 | **Cofre Nativo** | Win32 Credential Manager + Linux Secret Service | Integração nativa sem segredos em texto claro no disco. |
-| **Persistência Local** | `servers.json` e `profiles.json` (`0600`, escrita atômica) | Metadados de servidores (sem segredos) e perfis declarativos de CLIs. |
+| **Persistência Local** | `servers.json` e `agents.json` (`0600`, escrita atômica) | Metadados de servidores (sem segredos) e perfis declarativos de CLIs. |
 
 ## Arquitetura de Alto Nível
 
@@ -52,7 +52,7 @@ O `aish` é um cliente SSH desktop ultra-leve, com interface escura e minimalist
 |  |               |                    +-------------------------------+  |  |
 |  |               v                                     |                 |  |
 |  |  +--------------------------+                       v                 |  |
-|  |  | PTY Local (go-pty)       |<---> [CLI em Workspace Efemero da Aba]  |  |
+|  |  | PTY Local (go-pty)       |<---> [CLI em Workspace Temp. da Aba]    |  |
 |  |  +--------------------------+      (CLAUDE.md / GEMINI.md / AGENTS.md)|  |
 |  |                                                     ^                 |  |
 |  |                                                     | MCP + Token     |  |
@@ -77,11 +77,11 @@ O `aish` é um cliente SSH desktop ultra-leve, com interface escura e minimalist
 ## Política de Segurança da Ponte MCP
 
 - **Estado Inicial:** `read_only` por aba.
-- **SFTP em Somente Leitura:** `remote_read_file` (com `offset`/`limit`), `remote_tail_file` (via `Seek` no fim), `remote_list_dir`, `remote_stat`. Escrita (`remote_write_file`, `remote_patch_file`) bloqueada.
-- **Execução Remota (`remote_exec`) em Somente Leitura:**
+- **SFTP em Somente Leitura:** `sftp_read` (com janela de linhas e limite de bytes), `sftp_tail` (via `Seek` no fim), `sftp_list`, `sftp_stat`. Escrita (`sftp_write`, `sftp_patch`) bloqueada.
+- **Execução Remota (`ssh_exec`) em Somente Leitura:**
   - **Allowlist diagnóstica direta (sem confirmação):** `journalctl`, `systemctl status`, `ps`, `df`, `free`, `uptime`, `ss`, `netstat`, `docker ps`, `docker logs`, `tail`, `head`, `cat`, `ls`, `stat` (bloqueando operadores de redirecionamento/encadeamento como `>`, `>>`, `|`, `;`, `&&`, `||`, `` ` ``, `$(`).
   - **Qualquer outro comando:** suspende a chamada MCP e solicita confirmação **1-clique** na barra/banner da aba.
-- **Modo Escrita (`allow_write = true`):** habilitado em tempo real pelo botão rápido da aba; libera escrita/edição SFTP, `remote_exec` completo e elevação `sudo -S` em memória mediante aprovação explícita.
+- **Modo Escrita (`allow_write = true`):** habilitado em tempo real pelo botão rápido da aba; libera escrita/edição SFTP, `ssh_exec` completo e elevação `sudo -S` em memória mediante aprovação explícita.
 
 ## Convenções de Código (Go)
 

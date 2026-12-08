@@ -327,10 +327,10 @@ func TestEndToEndTabSessionTOFUInlineAIAgentAndWorkspaceCleanup(t *testing.T) {
 		t.Logf("note: headless frame layout took %v", frameDur)
 	}
 
-	// 6. Close tab and verify ephemeral workspace directory is deleted.
+	// 6. Close tab and verify the temporary workspace directory is deleted.
 	uiApp.CloseAllTabs()
 	if _, err := os.Stat(wsDir); !os.IsNotExist(err) {
-		t.Fatalf("expected ephemeral workspace %q deleted after CloseAllTabs", wsDir)
+		t.Fatalf("expected temporary workspace %q deleted after CloseAllTabs", wsDir)
 	}
 }
 

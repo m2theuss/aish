@@ -52,7 +52,7 @@ func buildOSPlan(spec Spec) (Plan, error) {
 		sysProcAttr *syscall.SysProcAttr
 	)
 	if pol.UseLowIntegrity {
-		// Grant Low Integrity write access on the ephemeral tab workspace (and any explicit WritableDirs).
+		// Grant Low Integrity write access on the temporary tab workspace (and any explicit WritableDirs).
 		if err := grantLowIntegrityWrite(pol.LowWritableDirs); err != nil {
 			warnings = append(warnings, fmt.Sprintf("sandbox partial isolation: could not prepare low-integrity workspace (%v); running with Job Object only", err))
 		} else {

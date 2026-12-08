@@ -15,7 +15,7 @@ import (
 
 const currentProfilesVersion = 1
 
-// MCPTransport defines how a local AI CLI connects to aish's ephemeral MCP bridge.
+// MCPTransport defines how a local AI CLI connects to aish's local MCP bridge.
 type MCPTransport string
 
 const (
@@ -23,7 +23,7 @@ const (
 	MCPTransportStdioBridge MCPTransport = "stdio-bridge"
 )
 
-// MCPMode defines how a profile delivers aish's ephemeral MCP bridge to the local CLI.
+// MCPMode defines how a profile delivers aish's local MCP bridge to the local CLI.
 type MCPMode string
 
 const (
@@ -487,7 +487,7 @@ func (p CLIProfile) EffectiveConfigPath() string {
 	}
 }
 
-// RenderMCPConfigJSON produces the ephemeral workspace MCP configuration JSON when ConfigFormat requires one.
+// RenderMCPConfigJSON produces the workspace MCP configuration JSON when ConfigFormat requires one.
 func (p CLIProfile) RenderMCPConfigJSON(params InvocationParams) ([]byte, error) {
 	switch p.effectiveConfigFormat() {
 	case MCPConfigFormatNone, MCPConfigFormatAgyGlobal:

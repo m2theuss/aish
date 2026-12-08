@@ -32,7 +32,7 @@ type RemoteExecutor interface {
 	ExecWithSudo(ctx context.Context, opts sshx.ExecOptions, sudoPassword string) (sshx.ExecResult, error)
 }
 
-// Config configures an ephemeral per-invocation MCP bridge bound to an active SSH tab.
+// Config configures a per-invocation MCP bridge bound to an active SSH tab.
 type Config struct {
 	Remote    RemoteExecutor
 	Safety    *SafetyGate

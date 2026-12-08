@@ -48,7 +48,7 @@ func (p AppPaths) CatalogPath() string {
 	return filepath.Join(p.Dir, catalogFileName)
 }
 
-// ProfilesPath returns the declarative AI CLI profiles configuration path (profiles.json).
+// ProfilesPath returns the declarative AI CLI profiles configuration path (agents.json).
 func (p AppPaths) ProfilesPath() string {
 	return filepath.Join(p.Dir, profilesFile)
 }

@@ -74,7 +74,7 @@ type SessionDeps struct {
 	Invalidate func()
 }
 
-// TabSession orchestrates the multiplexed SSH shell, VT100 terminal, ephemeral AI workspace,
+// TabSession orchestrates the multiplexed SSH shell, VT100 terminal, temporary AI workspace,
 // loopback MCP bridge, and native local PTY for one open tab.
 type TabSession struct {
 	ID     string
@@ -501,7 +501,7 @@ func (s *TabSession) StatusSnapshot() (state SessionState, errMsg string, agentR
 	return s.state, s.errMsg, running, name, s.pendingTOFU, s.pendingApproval
 }
 
-// Close terminates active AI processes, tears down SSH/MCP channels, and deletes the ephemeral TabWorkspace.
+// Close terminates active AI processes, tears down SSH/MCP channels, and deletes the temporary TabWorkspace.
 func (s *TabSession) Close() {
 	s.tabCancel()
 	s.mu.Lock()

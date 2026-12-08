@@ -19,7 +19,7 @@ Requer Go `1.25.1+`. O ponto de entrada é `cmd/aish`.
 Os backends de janela (X11 e Wayland) são código C, então o build exige `CGO_ENABLED=1`, um compilador C e os headers de desenvolvimento abaixo. No Debian e no Ubuntu:
 
 ```bash
-sudo apt install build-essential pkg-config libwayland-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcursor-dev libxfixes-dev libegl-dev libvulkan-dev
+sudo apt install build-essential pkg-config libwayland-dev libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcursor-dev libxfixes-dev libegl-dev libgles2-mesa-dev libvulkan-dev
 ```
 
 ```bash

@@ -38,7 +38,7 @@ type externalSessionTrack struct {
 	key  string
 }
 
-// TabWorkspace manages an ephemeral per-tab working directory for invoked local AI CLIs.
+// TabWorkspace manages a temporary per-tab working directory for invoked local AI CLIs.
 // It is deleted automatically when the tab closes.
 type TabWorkspace struct {
 	mu               sync.Mutex
@@ -68,7 +68,7 @@ func NewTabWorkspace(tabID string) (*TabWorkspace, error) {
 	}, nil
 }
 
-// Dir returns the absolute path of the ephemeral workspace directory used as cmd.Dir.
+// Dir returns the absolute path of the temporary workspace directory used as cmd.Dir.
 func (w *TabWorkspace) Dir() string {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -295,7 +295,7 @@ func (w *TabWorkspace) SaveImage(data []byte, ext string) (string, error) {
 	return path, nil
 }
 
-// Close removes the ephemeral workspace directory, unregisters any remaining external MCP sessions,
+// Close removes the temporary workspace directory, unregisters any remaining external MCP sessions,
 // and deletes all generated context/config files.
 func (w *TabWorkspace) Close() error {
 	w.mu.Lock()
