@@ -1,0 +1,77 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Build
+        shell: cmd
+        run: build.bat
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aish-windows-amd64
+          path: dist/aish-windows-amd64.exe
+          if-no-files-found: error
+
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config libwayland-dev libx11-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcursor-dev \
+            libxfixes-dev libegl-dev libgles2-mesa-dev libvulkan-dev
+
+      - name: Build
+        run: ./build.sh
+
+      - name: Rename binary
+        run: mv "dist/aish-linux-$(uname -m)" dist/aish-linux-amd64
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aish-linux-amd64
+          path: dist/aish-linux-amd64
+          if-no-files-found: error
+
+  release:
+    needs: [build-windows, build-linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release
+          merge-multiple: true
+
+      - name: Generate checksums
+        working-directory: release
+        run: sha256sum aish-windows-amd64.exe aish-linux-amd64 > checksums.txt
+
+      - uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            release/aish-windows-amd64.exe
+            release/aish-linux-amd64
+            release/checksums.txt
