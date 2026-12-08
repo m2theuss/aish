@@ -18,7 +18,7 @@ Enquanto um agente está em primeiro plano, a barra da aba SHALL oferecer "Suspe
 - **THEN** ambos existem na lista de sessões da aba, com `gemini` em primeiro plano
 
 ### Requirement: Agent sessions panel per tab
-Cada aba SHALL mostrar, em local fixo e visível, as sessões de agente abertas naquela conexão com nome, estado (ativa, suspensa) e ações Retomar e Encerrar. Sessões de abas diferentes SHALL ser independentes.
+Cada aba SHALL mostrar, em local fixo e visível, as sessões de agente abertas naquela conexão com nome, estado (ativa, suspensa) e ações Retomar e Encerrar, por meio do seletor de sessões no canto da aba. Sessões de abas diferentes SHALL ser independentes.
 
 #### Scenario: Retomar
 - **WHEN** o usuário aciona Retomar em uma sessão suspensa

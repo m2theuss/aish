@@ -1,0 +1,289 @@
+//go:build !windows
+
+package ui
+
+import (
+	"fmt"
+	"image"
+	"strings"
+	"testing"
+	"time"
+
+	"gioui.org/f32"
+	"gioui.org/io/input"
+	"gioui.org/io/key"
+	"gioui.org/io/pointer"
+	"gioui.org/layout"
+	"gioui.org/op"
+	"gioui.org/unit"
+
+	"github.com/matheusmota/aish/internal/terminal"
+)
+
+// inputHarness drives a TerminalView through the real Gio input router, like the window does.
+type inputHarness struct {
+	t    *testing.T
+	r    input.Router
+	tv   *TerminalView
+	tab  *TabSession
+	fnt  Fonts
+	size image.Point
+}
+
+func newInputHarness(t *testing.T, tab *TabSession, w, h int) *inputHarness {
+	return &inputHarness{t: t, tv: &TerminalView{}, tab: tab, fnt: LoadEmbeddedFonts(), size: image.Pt(w, h)}
+}
+
+func (h *inputHarness) frame() {
+	var ops op.Ops
+	gtx := layout.Context{
+		Ops:         &ops,
+		Source:      h.r.Source(),
+		Metric:      unit.Metric{PxPerDp: 1, PxPerSp: 1},
+		Constraints: layout.Constraints{Max: h.size},
+		Now:         time.Now(),
+	}
+	h.tv.Layout(gtx, h.fnt, h.tab, true)
+	h.r.Frame(&ops)
+}
+
+func (h *inputHarness) wheel(dy float32, mods key.Modifiers) {
+	h.r.Queue(pointer.Event{
+		Kind:      pointer.Scroll,
+		Source:    pointer.Mouse,
+		Position:  f32.Pt(float32(h.size.X)/2, float32(h.size.Y)/2),
+		Scroll:    f32.Pt(0, dy),
+		Modifiers: mods,
+	})
+	h.frame()
+}
+
+func fillLines(e interface{ Write([]byte) (int, error) }, n int) {
+	var b strings.Builder
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "line %d\r\n", i)
+	}
+	_, _ = e.Write([]byte(b.String()))
+}
+
+func TestMouseWheelScrollsShellScrollback(t *testing.T) {
+	_, sess := connectedTab(t)
+	fillLines(sess.Engine, 400)
+	h := newInputHarness(t, sess, 800, 500)
+	h.frame()
+	h.frame()
+	if sess.Engine.ScrollOffset() != 0 {
+		t.Fatalf("starts at the bottom, offset %d", sess.Engine.ScrollOffset())
+	}
+	h.wheel(-10, 0) // wheel up: negative Y in Gio
+	if got := sess.Engine.ScrollOffset(); got <= 0 {
+		t.Fatalf("wheel up must scroll into the history, offset %d", got)
+	}
+}
+
+func TestMouseWheelScrollsThroughFullAppLayout(t *testing.T) {
+	app, sess := connectedTab(t)
+	fillLines(sess.Engine, 400)
+	var r input.Router
+	size := image.Pt(1040, 680)
+	frame := func() {
+		var ops op.Ops
+		gtx := layout.Context{Ops: &ops, Source: r.Source(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Constraints{Max: size}, Now: time.Now()}
+		app.Layout(gtx)
+		r.Frame(&ops)
+	}
+	frame()
+	frame()
+	for _, dy := range []float32{-10, -120, -3} {
+		sess.Engine.ScrollToBottom()
+		r.Queue(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: f32.Pt(700, 300), Scroll: f32.Pt(0, dy)})
+		frame()
+		if got := sess.Engine.ScrollOffset(); got <= 0 {
+			t.Fatalf("wheel dy=%v over the terminal did not scroll the history (offset %d)", dy, got)
+		}
+	}
+}
+
+func TestMouseWheelScrollsAgentScrollback(t *testing.T) {
+	app, sess := connectedTab(t, shProfile("printer", "i=0; while [ $i -lt 300 ]; do echo agent line $i; i=$((i+1)); done; sleep 60"))
+	typeLine(sess, "@printer")
+	waitFor(t, "agent output", 8*time.Second, func() bool {
+		fg := foreground(sess)
+		return fg != nil && fg.Engine.ScrollbackLen() > 100
+	})
+	var r input.Router
+	size := image.Pt(1040, 680)
+	frame := func() {
+		var ops op.Ops
+		gtx := layout.Context{Ops: &ops, Source: r.Source(), Metric: unit.Metric{PxPerDp: 1, PxPerSp: 1}, Constraints: layout.Constraints{Max: size}, Now: time.Now()}
+		app.Layout(gtx)
+		r.Frame(&ops)
+	}
+	frame()
+	frame()
+	r.Queue(pointer.Event{Kind: pointer.Scroll, Source: pointer.Mouse, Position: f32.Pt(700, 300), Scroll: f32.Pt(0, -10)})
+	frame()
+	if got := foreground(sess).Engine.ScrollOffset(); got <= 0 {
+		t.Fatalf("wheel did not scroll the agent history (offset %d)", got)
+	}
+}
+
+func TestWheelLinesIsProportionalAndBounded(t *testing.T) {
+	cases := []struct {
+		dy   float32
+		want int
+	}{{0, 0}, {-10, 1}, {10, -1}, {-1, 1}, {1, -1}, {-20, 2}, {-120, 12}, {-500, 30}, {500, -30}}
+	for _, c := range cases {
+		if got := wheelLines(c.dy); got != c.want {
+			t.Errorf("wheelLines(%v) = %d, want %d", c.dy, got, c.want)
+		}
+	}
+}
+
+func TestCtrlWheelZoomsWithoutMovingHistory(t *testing.T) {
+	defer ResetZoom()
+	ResetZoom()
+	_, sess := connectedTab(t)
+	fillLines(sess.Engine, 400)
+	h := newInputHarness(t, sess, 800, 500)
+	h.frame()
+	h.frame()
+	h.wheel(-10, key.ModCtrl)
+	if sess.Engine.ScrollOffset() != 0 {
+		t.Fatalf("Ctrl+wheel must not scroll the history, offset %d", sess.Engine.ScrollOffset())
+	}
+	if ZoomPercent() <= zoomDefault {
+		t.Fatalf("Ctrl+wheel up must zoom in, zoom %d", ZoomPercent())
+	}
+}
+
+func TestTypingAfterScrollingReturnsToEndKeepingHistory(t *testing.T) {
+	_, sess := connectedTab(t)
+	fillLines(sess.Engine, 400)
+	n := sess.Engine.ScrollbackLen()
+	h := newInputHarness(t, sess, 800, 500)
+	h.frame()
+	h.frame()
+	h.wheel(-30, 0)
+	if sess.Engine.ScrollOffset() == 0 {
+		t.Fatal("expected to be scrolled up")
+	}
+	sess.HandleKey(terminal.KeyEvent{Kind: terminal.KeyRune, Rune: 'x'})
+	if sess.Engine.ScrollOffset() != 0 {
+		t.Fatalf("typing must return to the end, offset %d", sess.Engine.ScrollOffset())
+	}
+	if sess.Engine.ScrollbackLen() < n {
+		t.Fatalf("history shrank: %d -> %d", n, sess.Engine.ScrollbackLen())
+	}
+	sess.Engine.ScrollLines(20)
+	if sess.Engine.ScrollOffset() != 20 {
+		t.Fatalf("history must stay reachable, offset %d", sess.Engine.ScrollOffset())
+	}
+}
+
+// agentWheelHarness runs an app with an agent started by script and a window over it.
+func agentWheelHarness(t *testing.T, script string) (*TabSession, *inputHarness) {
+	t.Helper()
+	_, sess := connectedTab(t, shProfile("wagent", script))
+	typeLine(sess, "@wagent")
+	waitFor(t, "agent running", 8*time.Second, func() bool { return foreground(sess) != nil })
+	h := newInputHarness(t, sess, 800, 500)
+	h.frame()
+	h.frame()
+	return sess, h
+}
+
+const printLoop = `i=0; while [ $i -lt %d ]; do echo agent line $i; i=$((i+1)); done`
+
+func TestAgentWheelScrollsHistoryWhenOutputExceedsTheLimit(t *testing.T) {
+	sess, h := agentWheelHarness(t, fmt.Sprintf(printLoop, 3000)+"; sleep 60")
+	waitFor(t, "history full", 15*time.Second, func() bool { return foreground(sess).Engine.ScrollbackLen() >= 2000 })
+	eng := foreground(sess).Engine
+	if eng.ScrollbackLen() != 2000 {
+		t.Fatalf("agent history must be capped at 2000 lines, got %d", eng.ScrollbackLen())
+	}
+	h.wheel(-10, 0)
+	if eng.ScrollOffset() <= 0 {
+		t.Fatalf("wheel did not scroll the agent history, offset %d", eng.ScrollOffset())
+	}
+	for i := 0; i < 400; i++ { // keep rolling to the oldest kept line
+		h.wheel(-120, 0)
+	}
+	if eng.ScrollOffset() != eng.ScrollbackLen() {
+		t.Fatalf("must reach the oldest kept line: offset %d of %d", eng.ScrollOffset(), eng.ScrollbackLen())
+	}
+}
+
+func TestAgentReadingPositionHoldsWhileOutputKeepsComing(t *testing.T) {
+	// 2500 lines (history already full), then 500 more lines after a pause.
+	sess, h := agentWheelHarness(t, fmt.Sprintf(printLoop, 2500)+"; sleep 2; "+fmt.Sprintf(`i=0; while [ $i -lt 500 ]; do echo late line $i; i=$((i+1)); done`)+"; sleep 60")
+	eng := foreground(sess).Engine
+	waitFor(t, "history full", 15*time.Second, func() bool { return eng.ScrollbackLen() >= 2000 })
+	time.Sleep(300 * time.Millisecond)
+	h.wheel(-120, 0)
+	h.wheel(-120, 0)
+	before := eng.Snapshot()
+	topBefore := snapshotTop(before)
+	waitFor(t, "late output", 15*time.Second, func() bool { return strings.Contains(strings.Join(eng.RecentLines(5), "\n"), "late line 499") })
+	if after := snapshotTop(eng.Snapshot()); after != topBefore {
+		t.Fatalf("text being read moved while output kept coming: %q -> %q", topBefore, after)
+	}
+}
+
+func snapshotTop(s terminal.ScreenSnapshot) string {
+	for _, row := range s.Lines {
+		var sb strings.Builder
+		for _, c := range row {
+			sb.WriteString(c.Content)
+		}
+		if t := strings.TrimSpace(sb.String()); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func TestAltScreenAgentGetsTheWheelAsMouseReports(t *testing.T) {
+	out := t.TempDir() + "/in.bin"
+	want := "\x1b[<64;"
+	sess, h := agentWheelHarness(t, `printf '\033[?1049h\033[?1002h\033[?1006h'; stty raw -echo; dd bs=1 count=`+fmt.Sprint(len(want))+` of=`+out+` 2>/dev/null; sleep 30`)
+	waitFor(t, "alt screen and mouse mode", 5*time.Second, func() bool {
+		tr, sg := foreground(sess).Engine.MouseReporting()
+		return foreground(sess).Engine.IsAltScreen() && tr && sg
+	})
+	time.Sleep(300 * time.Millisecond)
+	h.wheel(-10, 0)
+	if got := readCaptured(t, out, len(want)); got != want {
+		t.Fatalf("agent received %q, want a wheel report %q", got, want)
+	}
+}
+
+func TestAltScreenAgentWithoutMouseGetsArrowKeys(t *testing.T) {
+	out := t.TempDir() + "/in.bin"
+	want := "\x1b[A"
+	sess, h := agentWheelHarness(t, `printf '\033[?1049h'; stty raw -echo; dd bs=1 count=`+fmt.Sprint(len(want))+` of=`+out+` 2>/dev/null; sleep 30`)
+	waitFor(t, "alt screen", 5*time.Second, func() bool { return foreground(sess).Engine.IsAltScreen() })
+	time.Sleep(300 * time.Millisecond)
+	h.wheel(-10, 0)
+	if got := readCaptured(t, out, len(want)); got != want {
+		t.Fatalf("agent received %q, want %q", got, want)
+	}
+}
+
+func TestShellWheelBehaviorIsUnchangedByAgentSupport(t *testing.T) {
+	_, sess := connectedTab(t)
+	fillLines(sess.Engine, 400)
+	sess.Engine.Write([]byte("\x1b[?1049h")) // even a full screen program in the shell: no history scroll, no forwarding
+	h := newInputHarness(t, sess, 800, 500)
+	h.frame()
+	h.frame()
+	h.wheel(-10, 0)
+	if sess.Engine.ScrollOffset() != 0 {
+		t.Fatalf("shell alternate screen must not scroll history, offset %d", sess.Engine.ScrollOffset())
+	}
+	sess.Engine.Write([]byte("\x1b[?1049l"))
+	h.wheel(-10, 0)
+	if got := sess.Engine.ScrollOffset(); got != 1 {
+		t.Fatalf("shell wheel notch must be 1 line, got %d", got)
+	}
+}

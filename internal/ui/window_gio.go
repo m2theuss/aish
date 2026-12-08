@@ -40,6 +40,7 @@ func (a *App) Run(autoExitAfter time.Duration) error {
 	w.Option(
 		app.Title("aish"),
 		app.Size(unit.Dp(1040), unit.Dp(680)),
+		app.MinSize(unit.Dp(minWindowWDp), unit.Dp(minWindowHDp)),
 	)
 	a.win = &windowHandle{w: w}
 
@@ -58,6 +59,7 @@ func (a *App) Run(autoExitAfter time.Duration) error {
 		case app.ViewEvent:
 			handleViewEvent(e)
 		case app.DestroyEvent:
+			a.FlushZoom()
 			a.CloseAllTabs()
 			return e.Err
 		case app.FrameEvent:

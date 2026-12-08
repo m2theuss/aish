@@ -40,6 +40,9 @@ type tabUI struct {
 	stopAgentBtn widget.Clickable
 	suspendBtn   widget.Clickable
 	chips        map[int]*agentChip
+	switcher     switcherUI
+	rename       renameUI
+	barNameBtn   widget.Clickable
 	reconnectBtn widget.Clickable
 	approveBtn   widget.Clickable
 	denyBtn      widget.Clickable
@@ -60,6 +63,8 @@ type App struct {
 	vault    vault.Vault
 
 	sidebarOpen      bool
+	windowW          int
+	sidebarForced    bool // user reopened the sidebar although the terminal minimum no longer fits next to it
 	sidebarToggleBtn widget.Clickable
 	addServerBtn     widget.Clickable
 	filterEd         widget.Editor
@@ -77,6 +82,8 @@ type App struct {
 	ctx         serverActions
 	langBtn     widget.Clickable
 	zoomTag     bool
+	zoomMenu    zoomMenuUI
+	zoomSave    zoomPersist
 	about       aboutDialog
 	aboutBtn    widget.Clickable
 	tofuModal   TOFUModal
@@ -99,6 +106,7 @@ func NewApp(paths config.AppPaths, catalog *config.CatalogStore, profiles *confi
 		activeTab:   -1,
 		serverModal: newServerModal(),
 	}
+	a.restoreZoom()
 	a.filterEd.SingleLine = true
 	a.serverList.Axis = layout.Vertical
 	return a
@@ -165,9 +173,12 @@ func (a *App) closeTabAt(idx int) {
 func (a *App) Layout(gtx layout.Context) layout.Dimensions {
 	full := gtx.Constraints.Max
 	fillRect(gtx.Ops, image.Rectangle{Max: full}, colBgTerminal)
+	a.noteWindowWidth(gtx)
 
 	// One zoom for the whole interface, driven by Ctrl plus, Ctrl minus, Ctrl 0 and Ctrl plus scroll.
 	a.handleZoomInput(gtx)
+	a.trackZoom()
+	a.zoomMenuState(gtx)
 	gtx.Metric = zoomMetric(gtx.Metric)
 
 	var activeTOFU *PendingTOFU
@@ -184,7 +195,7 @@ func (a *App) Layout(gtx layout.Context) layout.Dimensions {
 		layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 			return layout.Flex{Axis: layout.Horizontal}.Layout(gtx,
 				layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-					if !a.sidebarOpen {
+					if !a.sidebarVisible(gtx) {
 						return layout.Dimensions{}
 					}
 					return a.layoutSidebar(gtx)
@@ -195,6 +206,8 @@ func (a *App) Layout(gtx layout.Context) layout.Dimensions {
 			)
 		}),
 	)
+
+	a.layoutZoomMenu(gtx, gtx.Dp(unit.Dp(36)))
 
 	// Foreground modals (TOFU prompt or Add/Edit Server)
 	if a.about.Visible {
@@ -214,7 +227,7 @@ func (a *App) Layout(gtx layout.Context) layout.Dimensions {
 
 func (a *App) layoutTopTabBar(gtx layout.Context) layout.Dimensions {
 	if a.sidebarToggleBtn.Clicked(gtx) {
-		a.sidebarOpen = !a.sidebarOpen
+		a.toggleSidebar(gtx)
 	}
 
 	closeIdx := -1
@@ -246,7 +259,7 @@ func (a *App) layoutTopTabBar(gtx layout.Context) layout.Dimensions {
 	// Sidebar collapse/expand button centered vertically & horizontally inside the top bar
 	children = append(children, layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 		icon := ">>"
-		if a.sidebarOpen {
+		if a.sidebarVisible(gtx) {
 			icon = "<<"
 		}
 		btnW := gtx.Dp(unit.Dp(34))
@@ -291,7 +304,7 @@ func (a *App) layoutTopTabBar(gtx layout.Context) layout.Dimensions {
 		}))
 	}
 
-	// Right side: zoom hint + language selector.
+	// Right side: zoom level, About and language selector.
 	children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 		return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, barH-1)}
 	}))
@@ -308,10 +321,7 @@ func (a *App) layoutTopTabBar(gtx layout.Context) layout.Dimensions {
 	}
 	children = append(children,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			txt := i18n.T("zoom.hint") + "  " + i18n.T("zoom.level", ZoomPercent())
-			return layout.Inset{Right: unit.Dp(12), Top: unit.Dp(10)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
-				return drawLabel(gtx, a.fonts, a.fonts.UI, unit.Sp(11), colTextDim, txt, 1)
-			})
+			return a.layoutZoomLevelButton(gtx)
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Right: unit.Dp(8), Top: unit.Dp(5), Bottom: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -338,7 +348,7 @@ func (a *App) layoutSidebar(gtx layout.Context) layout.Dimensions {
 		a.serverModal.OpenAdd(defAgent)
 	}
 
-	sideW := gtx.Dp(unit.Dp(252))
+	sideW := sidebarWidthPx(gtx.Metric, a.windowW)
 	sideH := gtx.Constraints.Max.Y
 	box := image.Rect(0, 0, sideW, sideH)
 	fillRect(gtx.Ops, box, colBgSidebar)
@@ -526,14 +536,25 @@ func (a *App) layoutActiveTabWorkspace(gtx layout.Context, allowFocus bool) layo
 		sess.Safety.SetWriteAllowed(!sess.Safety.IsWriteAllowed())
 	}
 	agentInfos := sess.AgentsSnapshot()
+	tu.switcherState(gtx, agentInfos)
+	tu.renameUpdate(gtx, agentInfos)
 	for _, info := range agentInfos {
 		chip := tu.chip(info.ID)
+		if c, ok := chip.nameBtn.Update(gtx); ok && c.NumClicks >= 2 {
+			tu.rename.start(info.ID, renameInList, info.DisplayName)
+		}
+		if info.Foreground {
+			if c, ok := tu.barNameBtn.Update(gtx); ok && c.NumClicks >= 2 {
+				tu.rename.start(info.ID, renameInBar, info.DisplayName)
+			}
+		}
 		if chip.suspendBtn.Clicked(gtx) {
 			sess.SuspendAgent()
 			tu.termView.RequestFocus()
 		}
 		if chip.resumeBtn.Clicked(gtx) {
 			sess.ResumeAgent(info.ID)
+			tu.switcher.open = false
 			tu.termView.RequestFocus()
 		}
 		if chip.endBtn.Clicked(gtx) {
@@ -566,14 +587,10 @@ func (a *App) layoutActiveTabWorkspace(gtx layout.Context, allowFocus bool) layo
 		}
 	}
 
-	return layout.Flex{Axis: layout.Vertical}.Layout(gtx,
-		// 1. Session Control Micro-Bar
+	dims := layout.Flex{Axis: layout.Vertical}.Layout(gtx,
+		// 1. Session Control Micro-Bar (holds the agent session selector button)
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return a.layoutSessionMicroBar(gtx, tu, agentRunning, activeAgent)
-		}),
-		// 1b. Agent sessions of this connection
-		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-			return a.layoutAgentsBar(gtx, tu, agentInfos)
 		}),
 		// 2. Reconnect Bar on disconnect / error
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
@@ -595,6 +612,12 @@ func (a *App) layoutActiveTabWorkspace(gtx layout.Context, allowFocus bool) layo
 			return tu.termView.Layout(gtx, a.fonts, sess, allowFocus && !needSudoFocus)
 		}),
 	)
+	// Agent session list: floats over the terminal, under the session bar.
+	barH := gtx.Dp(unit.Dp(30))
+	a.layoutRenameLayer(gtx, tu, barH)
+	a.layoutSwitcherList(gtx, tu, agentInfos, barH)
+	a.layoutRenameError(gtx, tu, barH)
+	return dims
 }
 
 func (a *App) layoutSessionMicroBar(gtx layout.Context, tu *tabUI, agentRunning bool, activeAgent string) layout.Dimensions {
@@ -612,14 +635,6 @@ func (a *App) layoutSessionMicroBar(gtx layout.Context, tu *tabUI, agentRunning 
 	infoLine := target + "  ·  PWD: " + pwd
 
 	writeMode := sess.Safety.IsWriteAllowed()
-	modeLabel := i18n.T("mode.read")
-	modeFg := colReadOnly
-	modeBg := colReadOnlyBg
-	if writeMode {
-		modeLabel = i18n.T("mode.edit")
-		modeFg = colWriteMode
-		modeBg = colWriteModeBg
-	}
 
 	barGtx := gtx
 	barGtx.Constraints = layout.Exact(image.Pt(barW, barH))
@@ -635,12 +650,31 @@ func (a *App) layoutSessionMicroBar(gtx layout.Context, tu *tabUI, agentRunning 
 				})
 			}),
 			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
-				return drawFlatButton(gtx, a.fonts, &tu.safetyBtn, modeLabel, unit.Sp(11), modeBg, colBgHover, modeFg, modeFg, unit.Dp(9), unit.Dp(3))
+				return a.layoutBarName(gtx, tu, sess.AgentsSnapshot())
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return a.layoutSwitcherButton(gtx, tu, sess.AgentsSnapshot())
+			}),
+			layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+				return a.layoutModeButton(gtx, tu, writeMode)
 			}),
 		)
 	})
 
 	return layout.Dimensions{Size: image.Pt(barW, barH)}
+}
+
+// layoutModeButton draws the read or edit mode button of the session bar.
+func (a *App) layoutModeButton(gtx layout.Context, tu *tabUI, writeMode bool) layout.Dimensions {
+	modeLabel := i18n.T("mode.read")
+	modeFg := colReadOnly
+	modeBg := colReadOnlyBg
+	if writeMode {
+		modeLabel = i18n.T("mode.edit")
+		modeFg = colWriteMode
+		modeBg = colWriteModeBg
+	}
+	return drawFlatButton(gtx, a.fonts, &tu.safetyBtn, modeLabel, unit.Sp(11), modeBg, colBgHover, modeFg, modeFg, unit.Dp(9), unit.Dp(3))
 }
 
 func (a *App) layoutReconnectBanner(gtx layout.Context, tu *tabUI, errMsg string) layout.Dimensions {

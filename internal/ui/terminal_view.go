@@ -27,14 +27,16 @@ import (
 
 // TerminalView renders a TabSession's VT100 grid on the GPU and handles keyboard, mouse, selection, and clipboard.
 type TerminalView struct {
-	focusTag  struct{}
-	needFocus bool
-	dragging  bool
-	cellW     int
-	cellH     int
-	ascent    int
-	lastPxPer fixed.Int26_6
-	filters   []event.Filter
+	focusTag   struct{}
+	scrollX    int // horizontal scroll in pixels when the area is narrower than the minimum columns
+	maxScrollX int
+	needFocus  bool
+	dragging   bool
+	cellW      int
+	cellH      int
+	ascent     int
+	lastPxPer  fixed.Int26_6
+	filters    []event.Filter
 }
 
 // RequestFocus schedules keyboard focus acquisition on the next frame.
@@ -79,6 +81,7 @@ func (tv *TerminalView) ensureFilters() []event.Filter {
 			Target:  &tv.focusTag,
 			Kinds:   pointer.Press | pointer.Drag | pointer.Release | pointer.Cancel | pointer.Scroll,
 			ScrollY: pointer.ScrollRange{Min: -120, Max: 120},
+			ScrollX: pointer.ScrollRange{Min: -120, Max: 120},
 		},
 		transfer.TargetFilter{Target: &tv.focusTag, Type: "application/text"},
 		// Match all Ctrl+<key> and Ctrl+Shift+<key> shortcuts without suppressing printable EditEvents.
@@ -155,8 +158,8 @@ func (tv *TerminalView) Layout(gtx layout.Context, fonts Fonts, tab *TabSession,
 
 	tv.ensureCellMetrics(gtx, fonts)
 
-	padX := gtx.Dp(unit.Dp(8))
-	padY := gtx.Dp(unit.Dp(6))
+	padX := gtx.Dp(unit.Dp(termPadXDp))
+	padY := gtx.Dp(unit.Dp(termPadYDp))
 	compose := tab.Router.ComposeState()
 	composeHeight := 0
 	if compose.Active {
@@ -165,8 +168,9 @@ func (tv *TerminalView) Layout(gtx layout.Context, fonts Fonts, tab *TabSession,
 
 	gridW := size.X - padX*2
 	gridH := size.Y - padY*2 - composeHeight
-	if gridW < tv.cellW*10 {
-		gridW = tv.cellW * 10
+	// Never squeeze below the minimum columns: keep them and scroll horizontally instead.
+	if min := termMinCols * tv.cellW; gridW < min {
+		gridW = min
 	}
 	if gridH < tv.cellH*3 {
 		gridH = tv.cellH * 3
@@ -174,20 +178,22 @@ func (tv *TerminalView) Layout(gtx layout.Context, fonts Fonts, tab *TabSession,
 
 	cols := gridW / tv.cellW
 	rows := gridH / tv.cellH
-	if cols < 20 {
-		cols = 20
+	if cols < termMinCols {
+		cols = termMinCols
 	}
-	if rows < 4 {
-		rows = 4
+	if rows < termMinRows {
+		rows = termMinRows
 	}
 	tab.Resize(cols, rows)
+	tv.scrollX, tv.maxScrollX = clampHScroll(tv.scrollX, cols*tv.cellW+2*padX, size.X)
+	drawPadX := padX - tv.scrollX
 
 	area := clip.Rect(image.Rectangle{Max: size}).Push(gtx.Ops)
 	event.Op(gtx.Ops, &tv.focusTag)
 	if allowFocus {
 		key.InputHintOp{Tag: &tv.focusTag, Hint: key.HintAny}.Add(gtx.Ops)
 	}
-	tv.processEvents(gtx, tab, padX, padY, allowFocus)
+	tv.processEvents(gtx, tab, drawPadX, padY, allowFocus)
 	if tv.needFocus && allowFocus {
 		tv.needFocus = false
 		gtx.Execute(key.FocusCmd{Tag: &tv.focusTag})
@@ -196,13 +202,17 @@ func (tv *TerminalView) Layout(gtx layout.Context, fonts Fonts, tab *TabSession,
 
 	snap := tab.ViewEngine().Snapshot()
 	focused := gtx.Focused(&tv.focusTag) && allowFocus
-	tv.drawGrid(gtx, fonts, tab, snap, padX, padY, focused && !compose.Active)
+	gridClip := clip.Rect(image.Rectangle{Max: size}).Push(gtx.Ops)
+	tv.drawGrid(gtx, fonts, tab, snap, drawPadX, padY, focused && !compose.Active)
+	gridClip.Pop()
 	tv.drawScrollbar(gtx.Ops, snap, size.X, size.Y-composeHeight)
+	tv.drawHScrollbar(gtx, size.X, size.Y-composeHeight, cols*tv.cellW+2*padX)
 
 	if compose.Active {
 		barRect := image.Rect(0, size.Y-composeHeight, size.X, size.Y)
 		tv.drawComposeBar(gtx, fonts, barRect, compose, tab.composeHint(compose))
 	}
+	tv.drawNotice(gtx, fonts, tab.Notice(), size, composeHeight)
 
 	return layout.Dimensions{Size: size}
 }
@@ -225,6 +235,7 @@ func (tv *TerminalView) processEvents(gtx layout.Context, tab *TabSession, padX,
 				data, err := io.ReadAll(io.LimitReader(rc, 256*1024))
 				_ = rc.Close()
 				if err == nil && len(data) > 0 {
+					tab.noteTextPaste()
 					tab.HandleKey(terminal.KeyEvent{
 						Kind: terminal.KeyPaste,
 						Text: string(data),
@@ -267,10 +278,23 @@ func (tv *TerminalView) handlePointer(gtx layout.Context, tab *TabSession, e poi
 			tab.invalidate()
 			return
 		}
-		if e.Scroll.Y < 0 {
-			tab.ViewEngine().ScrollLines(3)
-		} else if e.Scroll.Y > 0 {
-			tab.ViewEngine().ScrollLines(-3)
+		// Shift plus wheel, or a horizontal wheel, moves the view sideways when the terminal is wider than the window.
+		if dx := e.Scroll.X; dx != 0 || e.Modifiers.Contain(key.ModShift) {
+			if dx == 0 {
+				dx = e.Scroll.Y
+			}
+			if tv.maxScrollX > 0 {
+				tv.scrollX, _ = clampHScroll(tv.scrollX+hScrollStep(dx, tv.cellW), tv.maxScrollX+1, 1)
+				tab.invalidate()
+				return
+			}
+		}
+		if n := wheelLines(e.Scroll.Y); n != 0 {
+			// A full screen agent (alternate screen) has no history of its own to show: the wheel goes to it as
+			// mouse reports, or as arrow keys when it did not ask for the mouse. The shell is never affected.
+			if !tab.WheelToAgent(n, col, row) {
+				tab.ViewEngine().ScrollLines(n)
+			}
 		}
 		tab.invalidate()
 
@@ -291,6 +315,7 @@ func (tv *TerminalView) handlePointer(gtx layout.Context, tab *TabSession, e poi
 				tab.invalidate()
 			} else {
 				gtx.Execute(clipboard.ReadCmd{Tag: &tv.focusTag})
+				tab.BeginImagePaste()
 			}
 			return
 		}
@@ -329,6 +354,7 @@ func (tv *TerminalView) handleKeyPress(gtx layout.Context, tab *TabSession, e ke
 	}
 	if ctrl && shift && strings.EqualFold(string(e.Name), "V") {
 		gtx.Execute(clipboard.ReadCmd{Tag: &tv.focusTag})
+		tab.BeginImagePaste()
 		return
 	}
 	if ctrl && !shift && strings.EqualFold(string(e.Name), "C") && tab.ViewEngine().HasSelection() {
@@ -384,6 +410,7 @@ func (tv *TerminalView) handleKeyPress(gtx layout.Context, tab *TabSession, e ke
 				tab.HandleKey(terminal.KeyEvent{Kind: terminal.KeyCtrlU})
 			case 'V':
 				gtx.Execute(clipboard.ReadCmd{Tag: &tv.focusTag})
+				tab.BeginImagePaste()
 			default:
 				tab.HandleKey(terminal.KeyEvent{Kind: terminal.KeyRawSSH, RawBytes: []byte{ctrlByte}})
 			}
@@ -650,4 +677,51 @@ func (tv *TerminalView) drawComposeBar(gtx layout.Context, fonts Fonts, bar imag
 		)
 	})
 	off.Pop()
+}
+
+// wheelLines converts a wheel delta (negative is up, in Gio scroll units: about 10 per notch on X11) into history
+// lines: positive scrolls up. A notch moves 1 line, small touchpad deltas move at least one line and a single
+// event never jumps more than 30 lines.
+func wheelLines(dy float32) int {
+	if dy == 0 {
+		return 0
+	}
+	mag := dy
+	if mag < 0 {
+		mag = -mag
+	}
+	n := int(mag*0.1 + 0.5)
+	if n < 1 {
+		n = 1
+	}
+	if n > 30 {
+		n = 30
+	}
+	if dy < 0 {
+		return n
+	}
+	return -n
+}
+
+// hScrollStep converts a wheel delta into a horizontal scroll in pixels: about 3 columns per notch, at
+// least one column.
+func hScrollStep(dx float32, cellW int) int {
+	n := wheelLines(dx) // negative for dx > 0
+	return -n * cellW
+}
+
+// drawHScrollbar draws a thin horizontal scrollbar at the bottom of the grid when the content is wider than the view.
+func (tv *TerminalView) drawHScrollbar(gtx layout.Context, viewW, bottomY, contentW int) {
+	if tv.maxScrollX <= 0 || contentW <= 0 {
+		return
+	}
+	h := gtx.Dp(unit.Dp(hScrollBarDp))
+	track := image.Rect(0, bottomY-h, viewW, bottomY)
+	fillRect(gtx.Ops, track, colBgSidebar)
+	thumbW := viewW * viewW / contentW
+	if thumbW < 24 {
+		thumbW = 24
+	}
+	x := (viewW - thumbW) * tv.scrollX / tv.maxScrollX
+	fillRect(gtx.Ops, image.Rect(x, bottomY-h, x+thumbW, bottomY), colTextDim)
 }

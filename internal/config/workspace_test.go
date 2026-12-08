@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -253,5 +254,102 @@ func TestAgyGlobalMCPRegistrationAndUniversalFallback(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(ws.Dir(), "mcp.json")); err != nil {
 		t.Fatalf("expected workspace mcp.json for universal fallback: %v", err)
+	}
+}
+
+func TestSaveImageCreatesPrivateUniqueFilesInsideTheWorkspace(t *testing.T) {
+	w, err := NewTabWorkspace("img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	a, err := w.SaveImage([]byte("png-bytes"), "png")
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := w.SaveImage([]byte("jpg-bytes"), "jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if a == b {
+		t.Fatal("each pasted image needs its own file")
+	}
+	for path, ext := range map[string]string{a: ".png", b: ".jpg"} {
+		if !filepath.IsAbs(path) || filepath.Dir(path) != filepath.Join(w.Dir(), ImagesDirName) {
+			t.Errorf("%s must be absolute and inside images/ of the workspace", path)
+		}
+		if filepath.Ext(path) != ext {
+			t.Errorf("%s: extension must be %s", path, ext)
+		}
+		if fi, err := os.Stat(path); err != nil || fi.Mode().Perm() != 0o600 {
+			t.Errorf("%s: want mode 0600, got %v (%v)", path, fi, err)
+		}
+	}
+	if got, _ := os.ReadFile(a); string(got) != "png-bytes" {
+		t.Fatalf("content mismatch: %q", got)
+	}
+	if fi, err := os.Stat(filepath.Join(w.Dir(), ImagesDirName)); err != nil || fi.Mode().Perm() != 0o700 {
+		t.Fatalf("images folder must be 0700: %v %v", fi, err)
+	}
+}
+
+func TestSaveImageRejectsUnknownExtensionAndClosedWorkspace(t *testing.T) {
+	w, err := NewTabWorkspace("img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := w.SaveImage([]byte("x"), "gif"); err == nil {
+		t.Fatal("gif must be refused")
+	}
+	if _, err := w.SaveImage([]byte("x"), "../x"); err == nil {
+		t.Fatal("an extension cannot carry a path")
+	}
+	_ = w.Close()
+	if _, err := w.SaveImage([]byte("x"), "png"); !errors.Is(err, ErrWorkspaceClosed) {
+		t.Fatalf("closed workspace: %v", err)
+	}
+}
+
+func TestCloseRemovesSavedImagesAndTheWorkspace(t *testing.T) {
+	w, err := NewTabWorkspace("img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := w.Dir()
+	p1, _ := w.SaveImage([]byte("1"), "png")
+	p2, _ := w.SaveImage([]byte("2"), "png")
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{p1, p2, filepath.Join(dir, ImagesDirName), dir} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("%s must be gone after Close (%v)", p, err)
+		}
+	}
+}
+
+func TestSaveImageLeavesNoPartialFileWhenTheWriteFails(t *testing.T) {
+	w, err := NewTabWorkspace("img")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	imgDir := filepath.Join(w.Dir(), ImagesDirName)
+	if err := os.MkdirAll(imgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(imgDir, 0o500); err != nil { // read only folder: the file cannot be created
+		t.Fatal(err)
+	}
+	defer os.Chmod(imgDir, 0o700)
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	if _, err := w.SaveImage([]byte("x"), "png"); err == nil {
+		t.Fatal("saving into a read only folder must fail")
+	}
+	_ = os.Chmod(imgDir, 0o700)
+	if entries, _ := os.ReadDir(imgDir); len(entries) != 0 {
+		t.Fatalf("no file may remain after a failure: %v", entries)
 	}
 }

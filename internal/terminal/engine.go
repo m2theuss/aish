@@ -9,6 +9,7 @@ import (
 	"sync"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/charmbracelet/x/vt"
 )
 
@@ -60,13 +61,16 @@ type Point struct {
 // Engine wraps charmbracelet/x/vt Emulator under a single mutex with scrollback navigation,
 // text selection/clipboard extraction, resilient $PWD tracking, and context slicing.
 type Engine struct {
-	mu           sync.RWMutex
-	emu          *vt.Emulator
-	cols         int
-	rows         int
-	scrollOffset int
-	altScreen    bool
-	title        string
+	mu             sync.RWMutex
+	emu            *vt.Emulator
+	bracketedPaste bool // guarded by mu; set by the emulator callbacks
+	mouseTracking  bool // the program asked for mouse reports (DECSET 1000, 1002 or 1003)
+	mouseSGR       bool // and for the SGR encoding (DECSET 1006)
+	cols           int
+	rows           int
+	scrollOffset   int
+	altScreen      bool
+	title          string
 
 	pwd              string
 	prevPWD          string
@@ -118,6 +122,26 @@ func NewEngine(cols, rows, scrollbackLines int) *Engine {
 		},
 		Title: func(title string) {
 			eng.title = title
+		},
+		EnableMode: func(mode ansi.Mode) {
+			switch mode {
+			case ansi.ModeBracketedPaste:
+				eng.bracketedPaste = true
+			case ansi.ModeMouseNormal, ansi.ModeMouseButtonEvent, ansi.ModeMouseAnyEvent:
+				eng.mouseTracking = true
+			case ansi.ModeMouseExtSgr:
+				eng.mouseSGR = true
+			}
+		},
+		DisableMode: func(mode ansi.Mode) {
+			switch mode {
+			case ansi.ModeBracketedPaste:
+				eng.bracketedPaste = false
+			case ansi.ModeMouseNormal, ansi.ModeMouseButtonEvent, ansi.ModeMouseAnyEvent:
+				eng.mouseTracking = false
+			case ansi.ModeMouseExtSgr:
+				eng.mouseSGR = false
+			}
 		},
 		WorkingDirectory: func(raw string) {
 			if parsed := parseOSC7Path(raw); parsed != "" {
@@ -190,8 +214,15 @@ func (e *Engine) Write(p []byte) (int, error) {
 		}
 	}
 
+	before := e.emu.Scrollback().Pushed()
 	n, err := e.emu.Write(p)
 	sbLen := e.emu.ScrollbackLen()
+	// Anchor the reading position: while the user is scrolled up, lines that enter the history must not move
+	// the text being read, so the offset grows by the number of lines pushed. The push counter keeps this exact
+	// when the history is full and the ring drops the oldest lines; the offset is then clamped to what is kept.
+	if pushed := e.emu.Scrollback().Pushed() - before; e.scrollOffset > 0 && !e.emu.IsAltScreen() && pushed > 0 {
+		e.scrollOffset += pushed
+	}
 	if e.scrollOffset > sbLen {
 		e.scrollOffset = sbLen
 	}
@@ -222,6 +253,21 @@ func (e *Engine) Resize(cols, rows int) {
 	if cb != nil {
 		cb()
 	}
+}
+
+// BracketedPaste reports whether the program on this screen enabled bracketed paste (DECSET 2004).
+func (e *Engine) BracketedPaste() bool {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.bracketedPaste
+}
+
+// MouseReporting reports whether the program on this screen asked for mouse reports and whether it wants the
+// SGR encoding.
+func (e *Engine) MouseReporting() (tracking, sgr bool) {
+	e.mu.RLock()
+	defer e.mu.RUnlock()
+	return e.mouseTracking, e.mouseSGR
 }
 
 // IsAltScreen reports whether the terminal is currently in alternate screen buffer (e.g. vim, htop).

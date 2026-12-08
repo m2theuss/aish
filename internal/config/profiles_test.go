@@ -3,8 +3,10 @@ package config
 import (
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -274,5 +276,71 @@ func TestResolveWithoutPromptOmitsPromptArgs(t *testing.T) {
 		if len(withPrompt.Args) <= len(res.Args) {
 			t.Fatalf("%s: prompt invocation should have more args: %q vs %q", name, withPrompt.Args, res.Args)
 		}
+	}
+}
+
+func TestImagePasteDefaultsFollowThePresetAndCustomProfilesAreOff(t *testing.T) {
+	want := map[string]ImagePasteMode{"claude": ImagePastePath, "agy": ImagePastePath, "gemini": ImagePastePath, "codex": ImagePasteNone, "opencode": ImagePasteNone}
+	reg := DefaultProfileRegistry()
+	for name, mode := range want {
+		p, ok := reg.Get(name)
+		if !ok {
+			t.Fatalf("preset %q missing", name)
+		}
+		if got := p.EffectiveImagePaste(); got != mode {
+			t.Errorf("%s: effective mode %q, want %q", name, got, mode)
+		}
+	}
+	custom := CLIProfile{Name: "mine", Command: "mine", Transport: MCPTransportHTTP}
+	if got := custom.EffectiveImagePaste(); got != ImagePasteNone {
+		t.Fatalf("custom profile: %q, want none", got)
+	}
+	custom.ImagePaste = ImagePastePath
+	if got := custom.EffectiveImagePaste(); got != ImagePastePath {
+		t.Fatalf("declared mode must win: %q", got)
+	}
+	override := CLIProfile{Name: "claude", Command: "claude", Transport: MCPTransportHTTP, ImagePaste: ImagePasteNone}
+	if override.EffectiveImagePaste() != ImagePasteNone {
+		t.Fatal("a preset can be switched off")
+	}
+}
+
+func TestImagePasteValueIsValidated(t *testing.T) {
+	p := CLIProfile{Name: "mine", Command: "mine", Transport: MCPTransportHTTP}
+	for _, ok := range []ImagePasteMode{"", ImagePasteNone, ImagePastePath} {
+		p.ImagePaste = ok
+		if err := p.Validate(); err != nil {
+			t.Errorf("%q must be valid: %v", ok, err)
+		}
+	}
+	p.ImagePaste = "clipboard"
+	err := p.Validate()
+	if err == nil || !errors.Is(err, ErrInvalidProfile) || !strings.Contains(err.Error(), "clipboard") {
+		t.Fatalf("unknown value must be refused naming it, got %v", err)
+	}
+}
+
+func TestImagePasteFieldRoundTripsThroughJSON(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agents.json")
+	reg := DefaultProfileRegistry()
+	if err := reg.Upsert(CLIProfile{Name: "mine", Command: "mine", Transport: MCPTransportHTTP, ImagePaste: ImagePastePath}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SaveProfiles(path, reg); err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := os.ReadFile(path)
+	if !strings.Contains(string(raw), `"image_paste": "path"`) {
+		t.Fatalf("declared field must be saved: %s", raw)
+	}
+	back, err := LoadProfiles(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p, _ := back.Get("mine"); p.ImagePaste != ImagePastePath {
+		t.Fatalf("round trip lost the field: %+v", p)
+	}
+	if strings.Count(string(raw), "image_paste") != 1 {
+		t.Fatal("presets without the field must not write it")
 	}
 }

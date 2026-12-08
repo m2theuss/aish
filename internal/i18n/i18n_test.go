@@ -3,6 +3,8 @@ package i18n
 import (
 	"strings"
 	"testing"
+
+	"github.com/matheusmota/aish/internal/settings"
 )
 
 func TestKeyParity(t *testing.T) {
@@ -106,5 +108,27 @@ func TestComposeHintsTranslatedAndToolNeutral(t *testing.T) {
 	Set(EN)
 	if T("compose.hint.run") == catPT["compose.hint.run"] {
 		t.Error("english run hint must differ from portuguese")
+	}
+}
+
+func TestLanguageAndOtherPreferencesDoNotEraseEachOther(t *testing.T) {
+	dir := t.TempDir()
+	if err := settings.Set(dir, "zoom", 160); err != nil {
+		t.Fatal(err)
+	}
+	if err := SavePreference(dir, PTBR); err != nil {
+		t.Fatal(err)
+	}
+	if n, ok := settings.GetInt(dir, "zoom"); !ok || n != 160 {
+		t.Fatalf("saving the language erased the zoom: %d %v", n, ok)
+	}
+	if LoadPreference(dir) != PTBR {
+		t.Fatal("language not restored")
+	}
+	if err := settings.Set(dir, "zoom", 90); err != nil {
+		t.Fatal(err)
+	}
+	if LoadPreference(dir) != PTBR {
+		t.Fatal("saving the zoom erased the language")
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"image/color"
 	"os"
 	"strings"
 	"sync"
@@ -34,8 +35,12 @@ const (
 // AgentSession is one local agent process (with its own virtual screen) attached to a tab.
 type AgentSession struct {
 	ID     int
-	Name   string
+	Name   string // profile name: keys MCP, conversation continuation and ResetInvoked, never renamed
 	Engine *terminal.Engine
+
+	// DisplayName is the label shown to the user (list, tooltip, session bar, tab title, shell notices). It starts
+	// as the profile name, made unique in the tab, and can be renamed. Guarded by the owning TabSession.mu.
+	DisplayName string
 
 	pty     *ptyx.Session
 	bridge  *mcpbridge.Bridge
@@ -70,10 +75,12 @@ func failedContinuation(ag *AgentSession, screen string) bool {
 
 // AgentInfo is the render-safe summary of an agent session.
 type AgentInfo struct {
-	ID         int
-	Name       string
-	Suspended  bool
-	Foreground bool
+	ID          int
+	Name        string // profile name
+	DisplayName string
+	Suspended   bool
+	Foreground  bool
+	Color       color.NRGBA // stable per session, from a palette that excludes the state colors
 }
 
 // kill forcibly ends the process (resuming it first when stopped) without blocking the caller.
@@ -134,7 +141,7 @@ func (s *TabSession) AgentsSnapshot() []AgentInfo {
 	defer s.mu.Unlock()
 	out := make([]AgentInfo, 0, len(s.agents))
 	for _, a := range s.agents {
-		out = append(out, AgentInfo{ID: a.ID, Name: a.Name, Suspended: a.state == AgentSuspended, Foreground: a == s.fg})
+		out = append(out, AgentInfo{ID: a.ID, Name: a.Name, DisplayName: a.DisplayName, Suspended: a.state == AgentSuspended, Foreground: a == s.fg, Color: sessionColor(a.ID)})
 	}
 	return out
 }
@@ -262,6 +269,7 @@ func (s *TabSession) launchAgent(cmd terminal.AtCommand) {
 	s.mu.Lock()
 	s.nextAgentID++
 	ag.ID = s.nextAgentID
+	ag.DisplayName = uniqueAgentName(ag.Name, s.agentDisplayNamesLocked())
 	s.agents = append(s.agents, ag)
 	s.fg = ag
 	s.mu.Unlock()
@@ -352,7 +360,7 @@ func (s *TabSession) finishAgentOpt(ag *AgentSession, quiet bool) {
 		sb.WriteString("\r\n" + l)
 	}
 	s.shellWrite(sb.String())
-	s.shellWrite("\r\n\x1b[90m[aish: " + i18n.T("agent.footer", ag.Name) + "]\x1b[0m\r\n")
+	s.shellWrite("\r\n\x1b[90m[aish: " + i18n.T("agent.footer", s.displayName(ag)) + "]\x1b[0m\r\n")
 	s.invalidate()
 }
 
@@ -377,6 +385,29 @@ func agentNotFoundMessage(command string, err error) string {
 		return i18n.T("agent.err.notfound", command)
 	}
 	return i18n.T("agent.err.spawn", command, err)
+}
+
+// WheelToAgent forwards a wheel scroll (lines > 0 scrolls up, 1 line per notch) to the foreground agent when it
+// runs on the alternate screen, where the emulator keeps no history. It reports whether the agent took it.
+func (s *TabSession) WheelToAgent(lines, col, row int) bool {
+	s.mu.Lock()
+	fg := s.fg
+	s.mu.Unlock()
+	if fg == nil || fg.pty == nil || !fg.Engine.IsAltScreen() {
+		return false
+	}
+	if col < 0 {
+		col = 0
+	}
+	if row < 0 {
+		row = 0
+	}
+	notches := lines
+	tracking, sgr := fg.Engine.MouseReporting()
+	if b := terminal.WheelBytes(notches, col, row, 1, tracking, sgr); len(b) > 0 {
+		_, _ = fg.pty.Write(b)
+	}
+	return true
 }
 
 // StopAgent ends the foreground agent, if any.
@@ -422,7 +453,7 @@ func (s *TabSession) SuspendAgent() {
 
 	_ = ag.pty.Suspend() // unsupported on Windows: the agent then only detaches and keeps running
 	s.Router.DetachAgent()
-	s.shellWrite("\r\n\x1b[90m[aish: " + i18n.T("agent.suspended", ag.Name) + "]\x1b[0m\r\n")
+	s.shellWrite("\r\n\x1b[90m[aish: " + i18n.T("agent.suspended", s.displayName(ag)) + "]\x1b[0m\r\n")
 	s.invalidate()
 }
 
@@ -471,4 +502,70 @@ func (s *TabSession) escalateForeground() {
 			ag.kill()
 		}
 	}()
+}
+
+// ErrAgentNameEmpty and ErrAgentNameInUse are the reasons RenameAgent refuses a name.
+var (
+	ErrAgentNameEmpty = errors.New("agent session name is empty")
+	ErrAgentNameInUse = errors.New("agent session name is already used in this connection")
+)
+
+// uniqueAgentName returns base when no used name equals it (ignoring case), otherwise "base N" with the lowest N
+// not in use: agy, agy 1, agy 2.
+func uniqueAgentName(base string, used []string) string {
+	taken := make(map[string]bool, len(used))
+	for _, u := range used {
+		taken[strings.ToLower(strings.TrimSpace(u))] = true
+	}
+	if !taken[strings.ToLower(base)] {
+		return base
+	}
+	for n := 1; ; n++ {
+		if cand := fmt.Sprintf("%s %d", base, n); !taken[strings.ToLower(cand)] {
+			return cand
+		}
+	}
+}
+
+// agentDisplayNamesLocked lists the display names of the tab sessions. The caller holds s.mu.
+func (s *TabSession) agentDisplayNamesLocked() []string {
+	out := make([]string, 0, len(s.agents))
+	for _, a := range s.agents {
+		out = append(out, a.DisplayName)
+	}
+	return out
+}
+
+// displayName returns the current display name of the session.
+func (s *TabSession) displayName(ag *AgentSession) string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return ag.DisplayName
+}
+
+// RenameAgent renames the agent session with the given id. The name is trimmed; an empty name or one used by
+// another session of the same connection (ignoring case) is refused. Keeping the session's own name is accepted.
+// Only the label changes: the session, its state and its profile are untouched.
+func (s *TabSession) RenameAgent(id int, name string) error {
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return ErrAgentNameEmpty
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var target *AgentSession
+	for _, a := range s.agents {
+		if a.ID == id {
+			target = a
+			continue
+		}
+		if strings.EqualFold(strings.TrimSpace(a.DisplayName), name) {
+			return ErrAgentNameInUse
+		}
+	}
+	if target == nil {
+		return fmt.Errorf("agent session %d not found", id)
+	}
+	target.DisplayName = name
+	return nil
 }

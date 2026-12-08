@@ -6,7 +6,8 @@ cd "$(dirname "$0")/.."
 target="${1:-all}"
 mkdir -p dist
 if [[ "$target" == linux || "$target" == all ]]; then
-  # Linux window needs CGO (X11/Wayland): libxkbcommon-dev, libwayland-dev, libx11-dev, libvulkan-dev, libegl1-mesa-dev, libxcursor-dev, libxfixes-dev
+  # Linux window needs CGO and these Debian/Ubuntu packages (see docs/build.md): build-essential pkg-config libwayland-dev
+  # libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcursor-dev libxfixes-dev libegl-dev libvulkan-dev
   CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o dist/aish ./cmd/aish
   cp assets/aish-logo.png dist/aish.png
   cp packaging/aish.desktop dist/aish.desktop

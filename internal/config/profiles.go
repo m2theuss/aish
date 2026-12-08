@@ -41,6 +41,38 @@ var (
 	ErrCannotDeleteDefaultProfile = errors.New("cannot delete active default cli profile")
 )
 
+// ImagePasteMode is how a pasted clipboard image reaches an agent.
+type ImagePasteMode string
+
+const (
+	// ImagePasteNone: the agent is not known to accept an image path, so pasting an image only shows a notice.
+	ImagePasteNone ImagePasteMode = "none"
+	// ImagePastePath: the image is saved as a file in the tab workspace and its path is pasted into the prompt.
+	ImagePastePath ImagePasteMode = "path"
+)
+
+// presetImagePaste holds the defaults of the known presets. claude and agy were confirmed in practice (PNG, JPEG
+// and quoted paths with spaces); gemini reads images by path per its documentation; codex and opencode are not
+// confirmed and stay off (see the terminal-image-paste design).
+var presetImagePaste = map[string]ImagePasteMode{
+	"claude":   ImagePastePath,
+	"agy":      ImagePastePath,
+	"gemini":   ImagePastePath,
+	"codex":    ImagePasteNone,
+	"opencode": ImagePasteNone,
+}
+
+// EffectiveImagePaste returns the mode in effect: the declared one, else the preset default, else none.
+func (p CLIProfile) EffectiveImagePaste() ImagePasteMode {
+	if p.ImagePaste != "" {
+		return p.ImagePaste
+	}
+	if m, ok := presetImagePaste[p.Name]; ok {
+		return m
+	}
+	return ImagePasteNone
+}
+
 var profileNameRegex = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
 
 var validPlaceholders = map[string]struct{}{
@@ -69,6 +101,9 @@ type CLIProfile struct {
 	Args         []string          `json:"args,omitempty"`
 	ContinueArgs []string          `json:"continue_args,omitempty"`
 	Env          map[string]string `json:"env,omitempty"`
+	// ImagePaste says whether the agent accepts an image pasted as a file path in its prompt. Empty means the
+	// default of the known preset with the same name, and "none" for a custom profile.
+	ImagePaste ImagePasteMode `json:"image_paste,omitempty"`
 }
 
 // ProfileRegistry holds all configured AI CLI profiles and the default agent selection.
@@ -214,6 +249,11 @@ func (p CLIProfile) Validate() error {
 	}
 	if strings.TrimSpace(p.Command) == "" {
 		return fmt.Errorf("%w: profile %q command cannot be empty", ErrInvalidProfile, p.Name)
+	}
+	switch p.ImagePaste {
+	case "", ImagePasteNone, ImagePastePath:
+	default:
+		return fmt.Errorf("%w: profile %q image_paste %q must be %q or %q", ErrInvalidProfile, p.Name, p.ImagePaste, ImagePastePath, ImagePasteNone)
 	}
 	switch p.Transport {
 	case MCPTransportHTTP, MCPTransportStdioBridge:

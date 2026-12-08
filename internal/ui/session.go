@@ -10,6 +10,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/matheusmota/aish/internal/clipimage"
 	"github.com/matheusmota/aish/internal/config"
 	"github.com/matheusmota/aish/internal/mcpbridge"
 	"github.com/matheusmota/aish/internal/sshx"
@@ -103,6 +104,10 @@ type TabSession struct {
 	agents          []*AgentSession
 	fg              *AgentSession // foreground agent; nil means the SSH shell owns the viewport
 	nextAgentID     int
+	imageReader     clipimage.Reader // clipboard image source, replaced by a fake in tests
+	lastTextPaste   time.Time        // last time the window system delivered clipboard text
+	notice          string           // transient message over the terminal
+	noticeUntil     time.Time
 	validationShown bool // last Enter on an incomplete @ line; shows the localized validation hint
 }
 
@@ -121,17 +126,18 @@ func NewTabSession(id string, server config.ServerEntry, deps SessionDeps) (*Tab
 
 	tabCtx, tabCancel := context.WithCancel(context.Background())
 	s := &TabSession{
-		ID:        id,
-		Server:    server,
-		Engine:    eng,
-		Router:    terminal.NewInputRouter(eng),
-		Workspace: ws,
-		deps:      deps,
-		tabCtx:    tabCtx,
-		tabCancel: tabCancel,
-		state:     SessionConnecting,
-		cols:      terminal.DefaultCols,
-		rows:      terminal.DefaultRows,
+		ID:          id,
+		Server:      server,
+		Engine:      eng,
+		Router:      terminal.NewInputRouter(eng),
+		Workspace:   ws,
+		deps:        deps,
+		tabCtx:      tabCtx,
+		tabCancel:   tabCancel,
+		state:       SessionConnecting,
+		imageReader: clipimage.Default(),
+		cols:        terminal.DefaultCols,
+		rows:        terminal.DefaultRows,
 	}
 	s.Safety = mcpbridge.NewSafetyGate(s.confirmMCPAction)
 	eng.SetResponseWriter(s.writeShellReply)
@@ -412,6 +418,9 @@ func (s *TabSession) HandleKey(ev terminal.KeyEvent) {
 		if len(act.Bytes) == 0 {
 			return
 		}
+		if ev.Kind == terminal.KeyPaste {
+			act.Bytes = terminal.PasteBytes(ev.Text, s.Engine.BracketedPaste())
+		}
 		s.Engine.ScrollToBottom()
 		s.mu.Lock()
 		sh := s.shell
@@ -429,6 +438,9 @@ func (s *TabSession) HandleKey(ev terminal.KeyEvent) {
 		s.mu.Lock()
 		fg := s.fg
 		s.mu.Unlock()
+		if fg != nil && ev.Kind == terminal.KeyPaste {
+			act.Bytes = terminal.PasteBytes(ev.Text, fg.Engine.BracketedPaste())
+		}
 		if fg != nil && fg.pty != nil {
 			_, _ = fg.pty.Write(act.Bytes)
 		}
@@ -484,7 +496,7 @@ func (s *TabSession) StatusSnapshot() (state SessionState, errMsg string, agentR
 	defer s.mu.Unlock()
 	running, name := s.fg != nil, ""
 	if s.fg != nil {
-		name = s.fg.Name
+		name = s.fg.DisplayName
 	}
 	return s.state, s.errMsg, running, name, s.pendingTOFU, s.pendingApproval
 }

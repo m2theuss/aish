@@ -4,6 +4,8 @@ import (
 	"sync/atomic"
 
 	"gioui.org/unit"
+
+	"github.com/matheusmota/aish/internal/settings"
 )
 
 const (
@@ -40,6 +42,22 @@ func AdjustZoom(delta int) int {
 
 // ResetZoom restores the default zoom level.
 func ResetZoom() { termZoom.Store(zoomDefault) }
+
+// settingsZoomKey is the zoom field of the preferences file.
+const settingsZoomKey = "zoom"
+
+// loadSavedZoom returns the zoom stored in the preferences file in dir. A missing file or field, a corrupt file and
+// any value that is not an integer between zoomMin and zoomMax give the default (100%).
+func loadSavedZoom(dir string) int {
+	n, ok := settings.GetInt(dir, settingsZoomKey)
+	if !ok || n < zoomMin || n > zoomMax {
+		return zoomDefault
+	}
+	return n
+}
+
+// saveZoom writes the zoom to the preferences file, keeping the other preferences.
+func saveZoom(dir string, percent int) error { return settings.Set(dir, settingsZoomKey, percent) }
 
 // terminalFontSize returns the terminal font size before zoom. The zoom itself scales the whole interface
 // through the layout metric (see zoomMetric), so the terminal, tabs, sidebar and dialogs always agree.

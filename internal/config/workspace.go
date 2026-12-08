@@ -1,6 +1,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -40,6 +41,7 @@ type TabWorkspace struct {
 	invocations      map[string]int
 	mcpLog           []MCPActionRecord
 	agyMCPConfigPath string // Optional override for testing ~/.gemini/config/mcp_config.json
+	imageSeq         int    // pasted image counter, keeps file names unique inside the tab
 }
 
 // NewTabWorkspace allocates a unique temporary directory for a single terminal tab.
@@ -223,6 +225,49 @@ func (w *TabWorkspace) PrepareInvocation(reg *ProfileRegistry, agentName string,
 	}
 	resolved.Cleanup = cleanupFn
 	return resolved, nil
+}
+
+// ImagesDirName is the folder of pasted images inside the tab workspace.
+const ImagesDirName = "images"
+
+// ErrWorkspaceClosed is returned when a file is saved after the tab workspace was removed.
+var ErrWorkspaceClosed = errors.New("tab workspace is closed")
+
+// SaveImage stores a pasted image in the "images" folder of the tab workspace and returns its absolute path. ext is
+// "png" or "jpg". The folder is private to the user (0700) and the file is created exclusively (0600). A file whose
+// write fails is removed, so no partial file stays behind. Everything goes away with Close.
+func (w *TabWorkspace) SaveImage(data []byte, ext string) (string, error) {
+	if ext != "png" && ext != "jpg" {
+		return "", fmt.Errorf("unsupported image extension %q", ext)
+	}
+	w.mu.Lock()
+	dir := w.dir
+	w.imageSeq++
+	seq := w.imageSeq
+	w.mu.Unlock()
+	if dir == "" {
+		return "", ErrWorkspaceClosed
+	}
+	imgDir := filepath.Join(dir, ImagesDirName)
+	if err := os.MkdirAll(imgDir, 0o700); err != nil {
+		return "", fmt.Errorf("create images folder: %w", err)
+	}
+	name := fmt.Sprintf("aish-paste-%s-%d.%s", time.Now().Format("20060102-150405"), seq, ext)
+	path := filepath.Join(imgDir, name)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return "", fmt.Errorf("create image file: %w", err)
+	}
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		_ = os.Remove(path)
+		return "", fmt.Errorf("write image file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(path)
+		return "", fmt.Errorf("close image file: %w", err)
+	}
+	return path, nil
 }
 
 // Close removes the ephemeral workspace directory and all generated context/config files.

@@ -11,7 +11,7 @@
 - **Autenticação SSH:** senha ou "Chaves do sistema" (ssh-agent mais `~/.ssh/id_ed25519`, `id_ecdsa`, `id_rsa`). A verificação TOFU de host key vale para todos os métodos.
 - **Zero footprint remoto:** apenas SSH e SFTP padrão, em uma única conexão; nada é instalado no servidor.
 - **Cofre nativo do SO:** senhas ficam no Win32 Credential Manager ou no Secret Service (Linux); `servers.json` guarda só metadados.
-- **Sessões de agente:** `@<agente>` abre um agente interativo, `Suspender` libera a aba mantendo a conexão SSH e o agente, uma barra de agentes retoma ou encerra cada sessão e `Ctrl+C` duas vezes encerra um agente que não responde. Veja [uso](docs/pt-BR/uso.md).
+- **Sessões de agente:** `@<agente>` abre um agente interativo, `Suspender` libera a aba mantendo a conexão SSH e o agente, um seletor de sessões no canto da aba retoma ou encerra cada sessão e `Ctrl+C` duas vezes encerra um agente que não responde. Veja [uso](docs/pt-BR/uso.md).
 - **Gatilho `@`:** `@<agente> <pedido>` no início da linha executa o agente CLI local em um PTY, na mesma aba, e volta ao prompt SSH ao terminar.
 - **Ponte MCP efêmera:** servidor MCP em memória (`127.0.0.1` + token Bearer) e workspace temporário por aba com `CLAUDE.md`, `GEMINI.md` e `AGENTS.md`.
 
@@ -28,11 +28,9 @@ Cada aba começa em **Modo leitura**:
 
 Pacotes em `internal/`: `config`, `vault`, `sshx`, `terminal`, `ptyx`, `mcpbridge`, `ui` e `i18n`. Detalhes em [docs/pt-BR/uso.md](docs/pt-BR/uso.md) e no código.
 
-## Testes
+## Build e testes
 
-```bash
-CGO_ENABLED=0 go test -count=1 ./...
-```
+Go `1.25.1+`. O build do Linux exige `CGO_ENABLED=1` e pacotes de sistema; o do Windows não precisa de toolchain C. Comandos exatos, nomes de pacotes, o ícone e os testes estão em [docs/pt-BR/build.md](docs/pt-BR/build.md).
 
 ## Status
 

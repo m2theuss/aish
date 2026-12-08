@@ -58,6 +58,7 @@ func connectedTab(t *testing.T, profiles ...config.CLIProfile) (*App, *TabSessio
 	}
 	t.Cleanup(app.CloseAllTabs)
 	sess := app.tabs[0].session
+	sess.SetImageReader(noImageReader{}) // never probe the real clipboard in tests
 
 	deadline := time.Now().Add(8 * time.Second)
 	for time.Now().Before(deadline) {

@@ -5,9 +5,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
+
+	"github.com/matheusmota/aish/internal/settings"
 )
 
 // Lang identifies a supported UI language.
@@ -86,29 +87,20 @@ func DetectFromEnv() Lang {
 	return EN
 }
 
-type settings struct {
-	Language Lang `json:"language"`
-}
-
-// LoadPreference returns the saved language from dir/settings.json, or the detected one.
+// LoadPreference returns the saved language from the settings file in dir, or the detected one.
 func LoadPreference(dir string) Lang {
-	data, err := os.ReadFile(filepath.Join(dir, "settings.json"))
-	if err == nil {
-		var s settings
-		if json.Unmarshal(data, &s) == nil {
-			if _, ok := catalogs[s.Language]; ok {
-				return s.Language
+	if raw, ok := settings.Get(dir, "language"); ok {
+		var l Lang
+		if json.Unmarshal(raw, &l) == nil {
+			if _, ok := catalogs[l]; ok {
+				return l
 			}
 		}
 	}
 	return DetectFromEnv()
 }
 
-// SavePreference persists the language to dir/settings.json.
+// SavePreference persists the language in the settings file, keeping the other preferences such as zoom.
 func SavePreference(dir string, l Lang) error {
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	data, _ := json.Marshal(settings{Language: l})
-	return os.WriteFile(filepath.Join(dir, "settings.json"), data, 0o600)
+	return settings.Set(dir, "language", l)
 }
