@@ -101,6 +101,11 @@ func Spawn(ctx context.Context, opts SpawnOptions) (*Session, error) {
 		// without dropping bytes already buffered in the pipe.
 		if runtime.GOOS == "windows" {
 			s.closePTY()
+		} else if up, ok := p.(gopty.UnixPty); ok {
+			// The parent still holds the slave fd it handed to the child; until it is closed the master never
+			// sees EIO/EOF after the child exits, so readers would block forever. Closing only the slave lets
+			// the master drain buffered output and then report EIO.
+			_ = up.Slave().Close()
 		}
 	}()
 

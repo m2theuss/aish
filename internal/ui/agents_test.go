@@ -22,6 +22,9 @@ func shProfile(name, script string, extra ...string) config.CLIProfile {
 		ConfigFormat: config.MCPConfigFormatMCPServersHTTP,
 		ConfigPath:   "mcp.json",
 		Args:         args,
+		// These tests exercise PTY/paste plumbing and write capture files under t.TempDir(); the strict
+		// sandbox mounts /tmp as a private tmpfs, which would hide them from the test process.
+		Sandbox: config.SandboxOff,
 	}
 }
 
