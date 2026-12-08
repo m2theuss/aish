@@ -52,7 +52,7 @@ func Spawn(ctx context.Context, opts SpawnOptions) (*Session, error) {
 		rows = 24
 	}
 
-	p, err := gopty.New()
+	p, err := newPty(cols, rows)
 	if err != nil {
 		return nil, fmt.Errorf("ptyx: open pty: %w", err)
 	}

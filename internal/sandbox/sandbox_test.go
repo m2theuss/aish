@@ -188,8 +188,14 @@ func TestWindowsPolicyBuilderStrictAndStandard(t *testing.T) {
 	if !slices.Contains(strictPol.DeniedPaths, wantSSH) || !slices.Contains(strictPol.DeniedPaths, wantCfg) {
 		t.Fatalf("strict DeniedPaths = %v, want %q and %q", strictPol.DeniedPaths, wantSSH, wantCfg)
 	}
-	if !slices.Equal(strictPol.LowWritableDirs, []string{filepath.Clean(ws)}) {
-		t.Fatalf("strict LowWritableDirs = %v, want only workspace", strictPol.LowWritableDirs)
+	wantStrict := append([]string{filepath.Clean(ws)}, PresetWritableDirs("claude", home)...)
+	if !slices.Equal(strictPol.LowWritableDirs, wantStrict) {
+		t.Fatalf("strict LowWritableDirs = %v, want workspace + agent runtime dirs %v", strictPol.LowWritableDirs, wantStrict)
+	}
+	for _, d := range strictPol.LowWritableDirs {
+		if d == wantSSH {
+			t.Fatalf("~/.ssh must never be writable: %v", strictPol.LowWritableDirs)
+		}
 	}
 
 	stdPol := buildWindowsPolicy(Spec{

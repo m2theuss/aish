@@ -1,6 +1,7 @@
 package vt
 
 import (
+	"bytes"
 	"unicode/utf8"
 
 	uv "github.com/charmbracelet/ultraviolet"
@@ -99,7 +100,8 @@ func (e *Emulator) flushGrapheme() {
 		if len(cluster) == 0 {
 			break
 		}
-		e.handleGrapheme(e.cluster(cluster, width).content, width)
+		ci := e.cluster(cluster, width)
+		e.handleGrapheme(ci.content, ci.width)
 		graphemes = graphemes[len(cluster):]
 	}
 	e.grapheme = e.grapheme[:0] // Reset the grapheme buffer.
@@ -135,6 +137,7 @@ func (e *Emulator) cluster(cluster []byte, width int) clusterInfo {
 	if width < 0 {
 		_, width = ansi.FirstGraphemeCluster(cluster, ansi.GraphemeWidth)
 	}
+	width = clampTextSymbolWidth(cluster, width)
 	c := clusterInfo{content: string(cluster), width: width}
 	if len(e.clusters) < maxClusters {
 		if e.clusters == nil {
@@ -143,6 +146,21 @@ func (e *Emulator) cluster(cluster []byte, width int) clusterInfo {
 		e.clusters[c.content] = c
 	}
 	return c
+}
+
+// clampTextSymbolWidth keeps a Dingbats symbol (such as the U+276F prompt glyph
+// used by Claude Code) one cell wide when it is followed by VS16. ConPTY and
+// the programs behind it count one column for it, so widening it to two would
+// swallow the next cell and shift every later cursor position by one column.
+func clampTextSymbolWidth(cluster []byte, width int) int {
+	if width != 2 {
+		return width
+	}
+	r, n := utf8.DecodeRune(cluster)
+	if r >= 0x2700 && r <= 0x27BF && ansi.StringWidthWc(string(r)) == 1 && bytes.Contains(cluster[n:], []byte("️")) {
+		return 1
+	}
+	return width
 }
 
 // asciiStrings holds a string for every ASCII character, so printing one

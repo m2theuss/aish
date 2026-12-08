@@ -92,10 +92,10 @@ func buildWindowsPolicy(spec Spec) WindowsPolicy {
 		writable = append(writable, clean)
 	}
 	addWritable(spec.Dir)
-	if lvl == LevelStandard {
-		for _, d := range PresetWritableDirs(spec.ProfileName, spec.Home) {
-			addWritable(d)
-		}
+	// Agent runtime state dirs (~/.claude, ~/.gemini, ...) must be writable at every level,
+	// otherwise the agent cannot create its own jobs/transcripts (EPERM).
+	for _, d := range PresetWritableDirs(spec.ProfileName, spec.Home) {
+		addWritable(d)
 	}
 	for _, d := range spec.WritableDirs {
 		addWritable(d)

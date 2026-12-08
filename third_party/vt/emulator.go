@@ -1,6 +1,7 @@
 package vt
 
 import (
+	"bytes"
 	"image/color"
 	"io"
 	"sync/atomic"
@@ -322,6 +323,19 @@ func (e *Emulator) Write(p []byte) (n int, err error) {
 				}
 			}
 		}
+		if st := e.parser.State(); isStringState(st) && p[i] >= 0xC2 && p[i] <= 0xF4 {
+			// 0x9C is also the C1 ST byte, and the parser would end the string
+			// in the middle of a UTF-8 character such as U+2733 (E2 9C B3),
+			// printing the rest of a window title on the screen. Feed a
+			// replacement character instead.
+			if _, n := utf8.DecodeRune(p[i:]); n > 1 && bytes.IndexByte(p[i:i+n], 0x9C) >= 0 {
+				for _, b := range []byte("�") {
+					e.parser.Advance(b)
+				}
+				i += n
+				continue
+			}
+		}
 		e.parser.Advance(p[i])
 		i++
 	}
@@ -547,4 +561,15 @@ func (e *Emulator) ClearScrollback() {
 // IsAltScreen returns whether the terminal is in alternate screen mode.
 func (e *Emulator) IsAltScreen() bool {
 	return e.scr == &e.scrs[1]
+}
+
+// isStringState reports whether the parser is collecting an OSC, DCS, APC, SOS
+// or PM string.
+func isStringState(s parser.State) bool {
+	switch s {
+	case parser.OscStringState, parser.DcsStringState, parser.ApcStringState,
+		parser.SosStringState, parser.PmStringState:
+		return true
+	}
+	return false
 }

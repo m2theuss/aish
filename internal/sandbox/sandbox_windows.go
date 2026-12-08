@@ -245,31 +245,35 @@ func grantLowIntegrityWrite(paths []string) error {
 		}
 		fi, err := os.Stat(p)
 		if err != nil {
-			if os.IsNotExist(err) {
+			if !os.IsNotExist(err) {
+				if i == 0 {
+					return err
+				}
 				continue
 			}
-			if i == 0 {
-				return err
+			// Create missing runtime directories (not files) so the label can be inherited.
+			if filepath.Ext(p) == ".json" || os.MkdirAll(p, 0o700) != nil {
+				continue
 			}
-			continue
+			fi, err = os.Stat(p)
+			if err != nil {
+				continue
+			}
 		}
 		if err := setPathMandatoryLabel(p, sddlLowIntegrityWritableInherit); err != nil && i == 0 {
 			return err
 		}
 		if fi.IsDir() {
-			if entries, rerr := os.ReadDir(p); rerr == nil {
-				for _, e := range entries {
-					sub := filepath.Join(p, e.Name())
-					_ = setPathMandatoryLabel(sub, sddlLowIntegrityWritableInherit)
-					if e.IsDir() {
-						if subEntries, serr := os.ReadDir(sub); serr == nil {
-							for _, se := range subEntries {
-								_ = setPathMandatoryLabel(filepath.Join(sub, se.Name()), sddlLowIntegrityWritableInherit)
-							}
-						}
-					}
+			// Label existing children too: inheritance only applies to newly created objects.
+			_ = filepath.WalkDir(p, func(sub string, _ os.DirEntry, werr error) error {
+				if werr != nil {
+					return nil
 				}
-			}
+				if sub != p {
+					_ = setPathMandatoryLabel(sub, sddlLowIntegrityWritableInherit)
+				}
+				return nil
+			})
 		}
 	}
 	return nil

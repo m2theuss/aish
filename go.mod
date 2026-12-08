@@ -50,3 +50,4 @@ replace gioui.org => ./third_party/gioui.org
 
 // Patched copy of vt: scrollback push counter (see third_party/vt/PATCHES.md).
 replace github.com/charmbracelet/x/vt => ./third_party/vt
+replace github.com/aymanbagabas/go-pty => ./third_party/go-pty
