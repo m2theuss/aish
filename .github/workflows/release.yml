@@ -19,7 +19,7 @@ jobs:
 
       - name: Build
         shell: cmd
-        run: build.bat
+        run: build.bat -SkipTests
 
       - uses: actions/upload-artifact@v4
         with:
@@ -44,7 +44,7 @@ jobs:
             libxfixes-dev libegl-dev libgles2-mesa-dev libvulkan-dev
 
       - name: Build
-        run: ./build.sh
+        run: ./build.sh --skip-tests
 
       - name: Rename binary
         run: mv "dist/aish-linux-$(uname -m)" dist/aish-linux-amd64

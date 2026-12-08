@@ -26,3 +26,7 @@ mcp_config.json
 Thumbs.db
 .vscode/
 .idea/
+
+# Bundled ConPTY runtime (required by go:embed)
+!internal/ptyx/conptydll/OpenConsole.exe
+!internal/ptyx/conptydll/conpty.dll
