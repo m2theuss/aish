@@ -29,6 +29,7 @@ func PresetWritableDirs(profileName, home string) []string {
 	case "agy":
 		return []string{
 			join(".gemini"),
+			join(".config", "antigravity"),
 		}
 	case "codex":
 		return []string{

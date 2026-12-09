@@ -138,6 +138,11 @@ type CLIProfile struct {
 	ImagePaste ImagePasteMode `json:"image_paste,omitempty"`
 	// Sandbox configures local OS process isolation ("strict", "standard", or "off"; defaults to "strict").
 	Sandbox SandboxLevel `json:"sandbox,omitempty"`
+	// WritableDirs lists extra directories the agent may write to inside the sandbox, in addition to its
+	// workspace. Relative paths are resolved from the home directory (for example ".config/myagent").
+	// Missing directories are created before the agent starts.
+	// Omitted (nil) means the built-in default for this profile name, if any; an explicit list, even empty, wins.
+	WritableDirs *[]string `json:"writable_dirs,omitempty"`
 }
 
 // FallbackConfig declaratively configures how unlisted PATH binaries are invoked via `@<binary>`.
@@ -213,6 +218,7 @@ type ResolvedInvocation struct {
 	ConfigFormat   MCPConfigFormat
 	ConfigPath     string
 	Sandbox        SandboxLevel
+	WritableDirs   []string
 	IsContinuation bool
 	Cleanup        func()
 }
@@ -234,6 +240,7 @@ func DefaultProfileRegistry() *ProfileRegistry {
 				ConfigFormat:    MCPConfigFormatAgyGlobal,
 				ExternalMCPPath: "~/.gemini/config/mcp_config.json",
 				ExternalMCPKey:  "aish_session",
+				WritableDirs:    &[]string{".gemini", ".config/antigravity"},
 				Args:            []string{"-i", "{{prompt}}"},
 				ContinueArgs:    []string{"-c", "-i", "{{prompt}}"},
 				EmptyPromptArgs: strSlicePtr(),
@@ -801,8 +808,23 @@ func (r *ProfileRegistry) Resolve(agentName string, params InvocationParams) (Re
 		ConfigFormat:   profile.effectiveConfigFormat(),
 		ConfigPath:     params.MCPConfigPath,
 		Sandbox:        profile.EffectiveSandbox(),
+		WritableDirs:   resolvedWritableDirs(profile),
 		IsContinuation: params.IsContinuation,
 	}, nil
+}
+
+// resolvedWritableDirs returns the profile's writable_dirs. When the profile omits the field, a built-in
+// profile with the same name uses its default list, so existing agents.json files keep working.
+func resolvedWritableDirs(p CLIProfile) []string {
+	if p.WritableDirs != nil {
+		return append([]string(nil), (*p.WritableDirs)...)
+	}
+	for _, d := range DefaultProfileRegistry().Profiles {
+		if d.Name == p.Name && d.WritableDirs != nil {
+			return append([]string(nil), (*d.WritableDirs)...)
+		}
+	}
+	return nil
 }
 
 // ParseProfilesJSON decodes and validates a ProfileRegistry from JSON bytes.

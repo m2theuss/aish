@@ -261,13 +261,14 @@ func (s *TabSession) launchAgent(cmd terminal.AtCommand) {
 	s.shellWrite(fmt.Sprintf("\r\n\x1b[38;2;59;130;246m[aish → @%s (%s)]\x1b[0m %s\r\n", resolved.ProfileName, modeName, cmd.Prompt))
 
 	sbPlan, sbErr := sandbox.Build(sandbox.Spec{
-		Level:       sandbox.Level(resolved.Sandbox),
-		ProfileName: resolved.ProfileName,
-		Command:     exe,
-		Args:        resolved.Args,
-		Dir:         s.Workspace.Dir(),
-		Env:         shellenv.Default.Env(resolved.Env),
-		ConfigDir:   s.deps.Paths.Dir,
+		Level:        sandbox.Level(resolved.Sandbox),
+		ProfileName:  resolved.ProfileName,
+		Command:      exe,
+		Args:         resolved.Args,
+		Dir:          s.Workspace.Dir(),
+		Env:          shellenv.Default.Env(resolved.Env),
+		ConfigDir:    s.deps.Paths.Dir,
+		WritableDirs: resolved.WritableDirs,
 	})
 	if sbErr != nil {
 		_ = bridge.Close(context.Background())

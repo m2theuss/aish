@@ -99,7 +99,44 @@ func Build(spec Spec) (Plan, error) {
 			Warnings: []string{"sandbox off: local agent runs without OS process isolation"},
 		}, nil
 	}
-	return buildOSPlan(spec)
+	var warnings []string
+	spec.WritableDirs, warnings = prepareWritableDirs(spec.Home, spec.WritableDirs)
+	plan, err := buildOSPlan(spec)
+	plan.Warnings = append(warnings, plan.Warnings...)
+	return plan, err
+}
+
+// prepareWritableDirs resolves the profile's writable directories: "~/" and relative paths are
+// taken from home, absolute paths are kept. Each directory is created if missing, so the sandbox
+// can bind it; a directory that cannot be created is reported as a warning and left out.
+func prepareWritableDirs(home string, dirs []string) ([]string, []string) {
+	var out, warnings []string
+	for _, d := range dirs {
+		d = strings.TrimSpace(d)
+		if d == "" {
+			continue
+		}
+		if d == "~" || strings.HasPrefix(d, "~/") {
+			if home == "" {
+				warnings = append(warnings, "writable dir "+d+" skipped: home directory unknown")
+				continue
+			}
+			d = filepath.Join(home, d[1:])
+		} else if !filepath.IsAbs(d) {
+			if home == "" {
+				warnings = append(warnings, "writable dir "+d+" skipped: home directory unknown")
+				continue
+			}
+			d = filepath.Join(home, d)
+		}
+		d = filepath.Clean(d)
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			warnings = append(warnings, "writable dir "+d+" skipped: "+err.Error())
+			continue
+		}
+		out = append(out, d)
+	}
+	return out, warnings
 }
 
 func defaultHiddenPaths(spec Spec) []string {

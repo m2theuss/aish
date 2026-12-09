@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -156,6 +157,11 @@ func TestPresetWritableDirsCoversAllBuiltInPresets(t *testing.T) {
 			t.Fatalf("expected non-empty PresetWritableDirs for preset %q", preset)
 		}
 	}
+	agyDirs := PresetWritableDirs("agy", "/home/ops")
+	wantAgy := []string{filepath.Join("/home/ops", ".gemini"), filepath.Join("/home/ops", ".config", "antigravity")}
+	if !slices.Equal(agyDirs, wantAgy) {
+		t.Fatalf("agy preset dirs = %v, want %v", agyDirs, wantAgy)
+	}
 	if dirs := PresetWritableDirs("unknown-custom", "/home/ops"); len(dirs) != 0 {
 		t.Fatalf("expected nil PresetWritableDirs for unknown preset, got %v", dirs)
 	}
@@ -211,5 +217,40 @@ func TestWindowsPolicyBuilderStrictAndStandard(t *testing.T) {
 	}
 	if stdPol.ActiveProcessLimit <= strictPol.ActiveProcessLimit {
 		t.Fatalf("expected standard ActiveProcessLimit (%d) > strict (%d)", stdPol.ActiveProcessLimit, strictPol.ActiveProcessLimit)
+	}
+}
+
+func TestPrepareWritableDirsResolvesAndCreatesDeclaredDirs(t *testing.T) {
+	home := t.TempDir()
+	abs := filepath.Join(t.TempDir(), "abs-state")
+	dirs, warnings := prepareWritableDirs(home, []string{" .config/myagent ", "~/.local/state/x", abs, ""})
+	if len(warnings) != 0 {
+		t.Fatalf("unexpected warnings: %v", warnings)
+	}
+	want := []string{
+		filepath.Join(home, ".config", "myagent"),
+		filepath.Join(home, ".local", "state", "x"),
+		filepath.Clean(abs),
+	}
+	if !slices.Equal(dirs, want) {
+		t.Fatalf("prepareWritableDirs = %v, want %v", dirs, want)
+	}
+	for _, d := range want {
+		if fi, err := os.Stat(d); err != nil || !fi.IsDir() {
+			t.Fatalf("expected directory %s to be created: %v", d, err)
+		}
+	}
+	args := bwrapArgs(Spec{Dir: filepath.Join(home, "ws"), Home: home, WritableDirs: dirs}, func(string) bool { return true })
+	for _, d := range want[:2] {
+		if i := slices.Index(args, d); i < 1 || args[i-1] != "--bind" {
+			t.Fatalf("expected --bind %s in args: %v", d, args)
+		}
+	}
+}
+
+func TestPrepareWritableDirsWithoutHomeSkipsRelativePaths(t *testing.T) {
+	dirs, warnings := prepareWritableDirs("", []string{".config/myagent"})
+	if len(dirs) != 0 || len(warnings) != 1 {
+		t.Fatalf("dirs=%v warnings=%v, want none and one warning", dirs, warnings)
 	}
 }
