@@ -242,8 +242,9 @@ func TestPrepareWritableDirsResolvesAndCreatesDeclaredDirs(t *testing.T) {
 	}
 	args := bwrapArgs(Spec{Dir: filepath.Join(home, "ws"), Home: home, WritableDirs: dirs}, func(string) bool { return true })
 	for _, d := range want[:2] {
-		if i := slices.Index(args, d); i < 1 || args[i-1] != "--bind" {
-			t.Fatalf("expected --bind %s in args: %v", d, args)
+		ld := filepath.ToSlash(d) // bwrapArgs emits Linux-style paths
+		if i := slices.Index(args, ld); i < 1 || args[i-1] != "--bind" {
+			t.Fatalf("expected --bind %s in args: %v", ld, args)
 		}
 	}
 }
