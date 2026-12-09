@@ -94,8 +94,8 @@ Veja o [Modelo de segurança](#modelo-de-segurança) para detalhes e limites.
 
 ## Primeiros passos
 
-1. **Obtenha o binário.** Compile a partir do código (veja [Compilar a partir do código-fonte](#compilar-a-partir-do-código-fonte)) ou use um binário da página Releases do repositório, se houver um publicado.
-2. **Execute.** No Windows, abra o `aish.exe`. No Linux, execute o binário e, se quiser, rode `aish --install-desktop` uma vez para criar o atalho e o ícone ([detalhes](docs/pt-BR/instalacao.md)).
+1. **Obtenha o binário.** Compile a partir do código (veja [Compilar a partir do código-fonte](#compilar-a-partir-do-código-fonte)). Os binários prontos são publicados na página Releases do repositório.
+2. **Execute.** No Windows, abra o `aish.exe`. No Linux, execute `dist/aish-linux-<arquitetura>` e rode `aish --install-desktop` uma vez para criar o atalho e o ícone ([detalhes](docs/pt-BR/instalacao.md)).
 3. **Adicione um servidor.** Clique em `+ Adicionar Servidor` e preencha nome, host, porta, usuário e autenticação.
 4. **Conecte.** Dê duplo clique no servidor e confirme a impressão digital da host key na primeira conexão.
 5. **Chame um agente.** Confirme que o comando do agente (por exemplo `claude`) está instalado e no seu `PATH` e digite `@claude <seu pedido>` no início de uma linha.
@@ -167,7 +167,7 @@ sudo apt install build-essential pkg-config libwayland-dev libx11-dev libxkbcomm
   libxkbcommon-x11-dev libx11-xcb-dev libxcursor-dev libxfixes-dev libegl-dev \
   libgles2-mesa-dev libvulkan-dev        # Debian/Ubuntu
 
-./build.sh               # go vet, go test, gera dist/aish-linux-$(uname -m), dist/aish.png e dist/aish.desktop
+./build.sh               # go vet, go test, gera dist/aish-linux-$(uname -m)
 ./build.sh --skip-tests  # o mesmo, sem go test
 ```
 

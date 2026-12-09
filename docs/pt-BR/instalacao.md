@@ -12,7 +12,7 @@
 
 1. Gere o binário (veja [build.md](build.md)) ou copie um já compilado.
 2. Windows: coloque `aish.exe` em qualquer pasta e execute.
-3. Linux: copie `dist/aish` para `~/.local/bin/`, `dist/aish.png` para `~/.local/share/icons/hicolor/256x256/apps/aish.png` e `dist/aish.desktop` para `~/.local/share/applications/`.
+3. Linux: copie `dist/aish-linux-<arquitetura>` para `~/.local/bin/aish` e execute `aish --install-desktop` uma vez para criar o atalho e os ícones (veja abaixo).
 
 A configuração fica no diretório de configuração do usuário, em `aish/` (`servers.json`, `known_hosts`, `agents.json`, `settings.json`).
 

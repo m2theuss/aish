@@ -12,7 +12,7 @@
 
 1. Build the binary (see [build.md](build.md)) or copy a prebuilt one.
 2. Windows: place `aish.exe` anywhere and run it.
-3. Linux: copy `dist/aish` to `~/.local/bin/`, `dist/aish.png` to `~/.local/share/icons/hicolor/256x256/apps/aish.png` and `dist/aish.desktop` to `~/.local/share/applications/`.
+3. Linux: copy `dist/aish-linux-<arch>` to `~/.local/bin/aish`, then run `aish --install-desktop` once to create the launcher and the icons (see below).
 
 Configuration lives in the OS user config directory under `aish/` (`servers.json`, `known_hosts`, `agents.json`, `settings.json`).
 

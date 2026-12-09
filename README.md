@@ -94,8 +94,8 @@ See [Security model](#security-model) for details and limits.
 
 ## Quick start
 
-1. **Get the binary.** Build it from source (see [Building from source](#building-from-source)), or use a binary from the repository's Releases page if one is published.
-2. **Start it.** On Windows run `aish.exe`. On Linux run the binary, and optionally run `aish --install-desktop` once to add a launcher and icon ([details](docs/installation.md)).
+1. **Get the binary.** Build it from source (see [Building from source](#building-from-source)). Prebuilt binaries are published on the repository's Releases page.
+2. **Start it.** On Windows run `aish.exe`. On Linux run `dist/aish-linux-<arch>`, then run `aish --install-desktop` once to add the launcher and icon ([details](docs/installation.md)).
 3. **Add a server.** Click `+ Add Server`, then fill in name, host, port, user and authentication.
 4. **Connect.** Double-click the server and confirm the host key fingerprint on the first connection.
 5. **Call an agent.** Make sure the agent's command (for example `claude`) is installed and on your `PATH`, then type `@claude <your request>` at the start of a line.
@@ -167,7 +167,7 @@ sudo apt install build-essential pkg-config libwayland-dev libx11-dev libxkbcomm
   libxkbcommon-x11-dev libx11-xcb-dev libxcursor-dev libxfixes-dev libegl-dev \
   libgles2-mesa-dev libvulkan-dev        # Debian/Ubuntu
 
-./build.sh               # go vet, go test, writes dist/aish-linux-$(uname -m), dist/aish.png and dist/aish.desktop
+./build.sh               # go vet, go test, writes dist/aish-linux-$(uname -m)
 ./build.sh --skip-tests  # same, without go test
 ```
 

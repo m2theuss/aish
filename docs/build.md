@@ -11,7 +11,7 @@ Requires Go `1.25.1+`. The entrypoint is `cmd/aish`.
   - Invokes `scripts/build.ps1`, verifies `go version`, runs `go vet ./...` and `go test -count=1 ./...` (unless `-SkipTests`), always embeds the project icon into a temporary `.syso` in pure Go (`cmd/aish-winres`), compiles `dist/aish-windows-amd64.exe` and `aish.exe`, verifies the `RT_GROUP_ICON` resource on both binaries, and removes the temporary `.syso`.
 - **Linux (`CGO_ENABLED=1`):**
   - Run `./build.sh` (or `./build.sh --skip-tests`), which delegates to `scripts/build.sh`.
-  - Validates Go, a C compiler, `assets/aish-logo.png`, and Gio's system libraries via `pkg-config` (printing `apt`/`dnf`/`pacman` install commands if anything is missing), runs `go vet ./...` and `go test -count=1 ./...`, and builds `dist/aish-linux-$(uname -m)` alongside `dist/aish.png` and `dist/aish.desktop`.
+  - Validates Go, a C compiler, `assets/aish-logo.png`, and Gio's system libraries via `pkg-config` (printing `apt`/`dnf`/`pacman` install commands if anything is missing), runs `go vet ./...` and `go test -count=1 ./...`, and builds `dist/aish-linux-$(uname -m)`.
   - On launch, the Linux binary sets `_NET_WM_ICON` directly on X11 windows and silently ensures `~/.local/share` desktop icons/launcher stay synced for Wayland taskbars.
 
 ## Linux
@@ -41,7 +41,7 @@ go build -trimpath -ldflags "-s -w -H=windowsgui" -o aish.exe ./cmd/aish
 
 ## Build script
 
-`packaging/build.sh [linux|windows|all]` runs the same commands, writes to `dist/` and needs bash. It is meant for Linux, where `windows` cross compiles with `GOOS=windows GOARCH=amd64`. The `linux` target also copies `aish.png` and `aish.desktop` next to the binary (see [installation.md](installation.md)); the in app logo is embedded in the binary.
+`packaging/build.sh [linux|windows|all]` runs similar commands, writes to `dist/` and needs bash. It is meant for Linux, where `windows` cross compiles with `GOOS=windows GOARCH=amd64`. Its `linux` target writes `dist/aish` (no architecture suffix). The logo is embedded in the binary, so no icon files are copied; the launcher and icons are created by `aish --install-desktop` (see [installation.md](installation.md)).
 
 The `windows` target embeds the icon `packaging/aish.ico` (7 sizes, 16 to 256 px, generated from `assets/aish-logo.png`). It needs [`rsrc`](https://github.com/akavel/rsrc) (`go install github.com/akavel/rsrc@latest`): the script generates `cmd/aish/rsrc_windows_amd64.syso`, builds and removes the `.syso`, so Linux builds are unaffected. Without `rsrc` the script warns and builds an `.exe` without icon. To regenerate the icon: `convert assets/aish-logo.png -define icon:auto-resize=256,128,64,48,32,24,16 packaging/aish.ico`.
 

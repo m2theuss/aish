@@ -9,8 +9,6 @@ if [[ "$target" == linux || "$target" == all ]]; then
   # Linux window needs CGO and these Debian/Ubuntu packages (see docs/build.md): build-essential pkg-config libwayland-dev
   # libx11-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-xcb-dev libxcursor-dev libxfixes-dev libegl-dev libvulkan-dev
   CGO_ENABLED=1 go build -trimpath -ldflags "-s -w" -o dist/aish ./cmd/aish
-  cp assets/aish-logo.png dist/aish.png
-  cp packaging/aish.desktop dist/aish.desktop
 fi
 if [[ "$target" == windows || "$target" == all ]]; then
   # Embed the executable icon: packaging/aish.ico (generated from assets/aish-logo.png) -> .syso.

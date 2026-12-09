@@ -33,11 +33,11 @@ Durante o build no Windows, o script SHALL gerar o arquivo de recurso COFF `.sys
 - **THEN** o script interrompe o build com código de saída diferente de zero em vez de gerar um `.exe` sem ícone
 
 ### Requirement: Linux build script validates Gio dependencies and compiles portable binary with icon assets
-O script de build para Linux (`scripts/build.sh`, executável, e o atalho `./build.sh` na raiz) SHALL validar o toolchain Go com `CGO_ENABLED=1`, as bibliotecas gráficas exigidas pelo Gio via `pkg-config` e a presença da logo em `assets/aish-logo.png`, executar `go vet ./...` e `go test -count=1 ./...` por padrão (com opção `--skip-tests`), e compilar o executável portátil `dist/aish-linux-$(uname -m)` com `-ldflags="-s -w"` acompanhado de `dist/aish.png` e `dist/aish.desktop`.
+O script de build para Linux (`scripts/build.sh`, executável, e o atalho `./build.sh` na raiz) SHALL validar o toolchain Go com `CGO_ENABLED=1`, as bibliotecas gráficas exigidas pelo Gio via `pkg-config` e a presença da logo em `assets/aish-logo.png`, executar `go vet ./...` e `go test -count=1 ./...` por padrão (com opção `--skip-tests`), e compilar o executável portátil `dist/aish-linux-$(uname -m)` com `-ldflags="-s -w"`, sem copiar arquivos de ícone para `dist/`.
 
 #### Scenario: Build completo no Linux com dependências instaladas
 - **WHEN** o usuário executa `./build.sh` em um sistema Linux com Go, compilador C, pacotes de desenvolvimento do Gio e `assets/aish-logo.png`
-- **THEN** o script valida todas as bibliotecas via `pkg-config`, executa `go vet ./...` e `go test -count=1 ./...`, e gera `dist/aish-linux-$(uname -m)`, `dist/aish.png` e `dist/aish.desktop`
+- **THEN** o script valida todas as bibliotecas via `pkg-config`, executa `go vet ./...` e `go test -count=1 ./...`, e gera `dist/aish-linux-$(uname -m)`, sem arquivos `aish.png` ou `aish.desktop` em `dist/`
 
 #### Scenario: Build rápido no Linux com --skip-tests
 - **WHEN** o usuário executa `./build.sh --skip-tests`

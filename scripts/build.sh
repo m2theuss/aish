@@ -97,12 +97,5 @@ mkdir -p dist
 echo "==> Building portable Linux binary (${OUT_BIN})..."
 go build -trimpath -ldflags="-s -w" -o "$OUT_BIN" ./cmd/aish
 
-cp -f "assets/aish-logo.png" "dist/aish.png"
-if [ -f "packaging/aish.desktop" ]; then
-  cp -f "packaging/aish.desktop" "dist/aish.desktop"
-fi
-
 echo "==> Build complete:"
 echo "    ${OUT_BIN}"
-echo "    dist/aish.png"
-[ -f "dist/aish.desktop" ] && echo "    dist/aish.desktop"
