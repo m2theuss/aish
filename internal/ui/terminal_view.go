@@ -6,6 +6,7 @@ import (
 	"image/color"
 	"io"
 	"strings"
+	"time"
 
 	"gioui.org/f32"
 	"gioui.org/font"
@@ -32,6 +33,9 @@ type TerminalView struct {
 	maxScrollX int
 	needFocus  bool
 	dragging   bool
+	dragPos    image.Point // last pointer position (pixels) while dragging a selection
+	scrollAt   time.Time   // time of the last autoscroll step; zero while the pointer is inside the text
+	scrollRest float64     // fraction of a line carried between autoscroll steps
 	cellW      int
 	cellH      int
 	ascent     int
@@ -194,6 +198,7 @@ func (tv *TerminalView) Layout(gtx layout.Context, fonts Fonts, tab *TabSession,
 		key.InputHintOp{Tag: &tv.focusTag, Hint: key.HintAny}.Add(gtx.Ops)
 	}
 	tv.processEvents(gtx, tab, drawPadX, padY, allowFocus)
+	tv.autoScroll(gtx, tab, drawPadX, padY, rows)
 	if tv.needFocus && allowFocus {
 		tv.needFocus = false
 		gtx.Execute(key.FocusCmd{Tag: &tv.focusTag})
@@ -292,8 +297,13 @@ func (tv *TerminalView) handlePointer(gtx layout.Context, tab *TabSession, e poi
 		if n := wheelLines(e.Scroll.Y); n != 0 {
 			// A full screen agent (alternate screen) has no history of its own to show: the wheel goes to it as
 			// mouse reports, or as arrow keys when it did not ask for the mouse. The shell is never affected.
-			if !tab.WheelToAgent(n, col, row) {
-				tab.ViewEngine().ScrollLines(n)
+			if !tab.WheelToAgent(historyWheelLines(e.Scroll.Y), col, row) {
+				tab.ViewEngine().ScrollLines(historyWheelLines(e.Scroll.Y))
+				if tv.dragging {
+					// The text under the pointer changed: extend the selection without waiting for a move.
+					tv.dragPos = image.Pt(int(e.Position.X), int(e.Position.Y))
+					tab.ViewEngine().UpdateSelection(col, row)
+				}
 			}
 		}
 		tab.invalidate()
@@ -321,19 +331,59 @@ func (tv *TerminalView) handlePointer(gtx layout.Context, tab *TabSession, e poi
 		}
 		if e.Buttons.Contain(pointer.ButtonPrimary) {
 			tv.dragging = true
+			tv.dragPos = image.Pt(int(e.Position.X), int(e.Position.Y))
+			tv.stopAutoScroll()
 			tab.ViewEngine().StartSelection(col, row)
 			tab.invalidate()
 		}
 
 	case pointer.Drag:
 		if tv.dragging {
+			tv.dragPos = image.Pt(int(e.Position.X), int(e.Position.Y))
 			tab.ViewEngine().UpdateSelection(col, row)
 			tab.invalidate()
 		}
 
 	case pointer.Release, pointer.Cancel:
 		tv.dragging = false
+		tv.stopAutoScroll()
 	}
+}
+
+func (tv *TerminalView) stopAutoScroll() {
+	tv.scrollAt = time.Time{}
+	tv.scrollRest = 0
+}
+
+// autoScroll scrolls the history while a selection is dragged past the top or bottom of the text, even if the
+// pointer stays still (no pointer event arrives then, so the next frame is requested explicitly). The amount
+// depends only on the elapsed time, never on how many frames were drawn.
+func (tv *TerminalView) autoScroll(gtx layout.Context, tab *TabSession, padX, padY, rows int) {
+	if !tv.dragging {
+		return
+	}
+	eng := tab.ViewEngine()
+	dir, dist := dragEdge(tv.dragPos.Y, padY, rows, tv.cellH)
+	if dir == 0 || eng.IsAltScreen() {
+		tv.stopAutoScroll()
+		return
+	}
+	if tv.scrollAt.IsZero() {
+		tv.scrollAt = gtx.Now
+	}
+	elapsed := gtx.Now.Sub(tv.scrollAt)
+	tv.scrollAt = gtx.Now
+	var n int
+	n, tv.scrollRest = autoScrollLines(dist, elapsed, tv.scrollRest)
+	row := 0
+	if dir < 0 {
+		eng.ScrollLines(n)
+	} else {
+		eng.ScrollLines(-n)
+		row = rows - 1
+	}
+	eng.UpdateSelection((tv.dragPos.X-padX)/tv.cellW, row)
+	gtx.Execute(op.InvalidateCmd{At: gtx.Now.Add(autoScrollInterval)})
 }
 
 func (tv *TerminalView) handleKeyPress(gtx layout.Context, tab *TabSession, e key.Event) {
@@ -677,6 +727,19 @@ func (tv *TerminalView) drawComposeBar(gtx layout.Context, fonts Fonts, bar imag
 		)
 	})
 	off.Pop()
+}
+
+// historyWheelLines is the history scroll for one wheel event: always one line, in the direction of the wheel
+// (positive scrolls up), whatever the size of the delta the system reports. It also sets how many wheel reports
+// (or arrow keys) a full screen agent such as Claude Code receives. The horizontal scroll keeps using wheelLines.
+func historyWheelLines(dy float32) int {
+	switch {
+	case dy < 0:
+		return 1
+	case dy > 0:
+		return -1
+	}
+	return 0
 }
 
 // wheelLines converts a wheel delta (negative is up, in Gio scroll units: about 10 per notch on X11) into history

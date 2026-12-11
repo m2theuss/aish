@@ -564,3 +564,220 @@ func TestSandboxFieldDefaultValidAndInvalidInProfilesAndFallback(t *testing.T) {
 		t.Fatalf("expected ErrInvalidProfile for sandbox=paranoid on fallback, got %v", err)
 	}
 }
+
+// legacyAgentsJSON mirrors an agents.json generated before empty_prompt_args, mcp_mode and writable_dirs existed.
+const legacyAgentsJSON = `{
+  "version": 1,
+  "default_agent": "claude",
+  "profiles": [
+    {
+      "name": "agy",
+      "description": "Antigravity CLI (agy)",
+      "command": "agy",
+      "transport": "http",
+      "config_format": "agy-mcp-config",
+      "args": ["-i", "{{prompt}}"],
+      "continue_args": ["-c", "-i", "{{prompt}}"],
+      "env": {"AISH_MODE": "{{mode}}"}
+    },
+    {
+      "name": "claude",
+      "command": "claude",
+      "transport": "http",
+      "config_format": "mcp-servers-http",
+      "config_path": "mcp.json",
+      "args": ["--mcp-config", "{{mcp_config}}", "--strict-mcp-config", "--disallowedTools", "Bash,Edit,Write,NotebookEdit", "{{prompt}}"],
+      "continue_args": ["-c", "--mcp-config", "{{mcp_config}}", "--strict-mcp-config", "--disallowedTools", "Bash,Edit,Write,NotebookEdit", "{{prompt}}"]
+    },
+    {
+      "name": "gemini",
+      "command": "gemini",
+      "transport": "http",
+      "config_format": "gemini-http-url",
+      "config_path": ".gemini/settings.json",
+      "args": ["--skip-trust", "-i", "{{prompt}}"],
+      "continue_args": ["-r", "latest", "--skip-trust", "-i", "{{prompt}}"]
+    },
+    {
+      "name": "opencode",
+      "command": "opencode",
+      "transport": "http",
+      "config_format": "mcp-servers-http",
+      "config_path": "opencode.json",
+      "args": ["--prompt", "{{prompt}}"],
+      "continue_args": ["--continue", "--prompt", "{{prompt}}"]
+    }
+  ]
+}`
+
+func resolveArgs(t *testing.T, reg *ProfileRegistry, name, prompt string, continuation bool) []string {
+	t.Helper()
+	res, err := reg.Resolve(name, InvocationParams{
+		Prompt: prompt, IsContinuation: continuation,
+		MCPURL: "http://127.0.0.1:1/mcp", MCPToken: "t", MCPConfigPath: "/tmp/x.json",
+	})
+	if err != nil {
+		t.Fatalf("Resolve(%s): %v", name, err)
+	}
+	return res.Args
+}
+
+func TestLegacyEmptyPromptLaunchesWithoutDanglingFlags(t *testing.T) {
+	reg, err := ParseProfilesJSON([]byte(legacyAgentsJSON))
+	if err != nil {
+		t.Fatalf("ParseProfilesJSON(legacy): %v", err)
+	}
+	want := map[string][]string{
+		"agy":      {},
+		"gemini":   {"--skip-trust"},
+		"opencode": {},
+	}
+	for name, exp := range want {
+		got := resolveArgs(t, reg, name, "", false)
+		if len(got) != len(exp) || (len(exp) > 0 && !slices.Equal(got, exp)) {
+			t.Fatalf("%s without prompt: got %#v, want %#v", name, got, exp)
+		}
+	}
+}
+
+func TestWithBuiltinEmptyPromptArgs(t *testing.T) {
+	builtin := func(name string) CLIProfile {
+		p, ok := DefaultProfileRegistry().Get(name)
+		if !ok {
+			t.Fatalf("missing built-in %q", name)
+		}
+		return p
+	}
+	legacy := func(name string) CLIProfile {
+		p := builtin(name)
+		p.EmptyPromptArgs = nil
+		return p
+	}
+
+	t.Run("unchanged args inherit preset", func(t *testing.T) {
+		got := withBuiltinEmptyPromptArgs(legacy("gemini"))
+		if got.EmptyPromptArgs == nil || !slices.Equal(*got.EmptyPromptArgs, []string{"--skip-trust"}) {
+			t.Fatalf("gemini must inherit --skip-trust, got %#v", got.EmptyPromptArgs)
+		}
+		agy := withBuiltinEmptyPromptArgs(legacy("agy"))
+		if agy.EmptyPromptArgs == nil || len(*agy.EmptyPromptArgs) != 0 {
+			t.Fatalf("agy must inherit an explicit empty list, got %#v", agy.EmptyPromptArgs)
+		}
+	})
+	t.Run("edited args", func(t *testing.T) {
+		p := legacy("agy")
+		p.Args = []string{"--effort", "high", "-i", "{{prompt}}"}
+		if got := withBuiltinEmptyPromptArgs(p); got.EmptyPromptArgs != nil {
+			t.Fatalf("edited args must not inherit, got %#v", got.EmptyPromptArgs)
+		}
+	})
+	t.Run("edited continue_args", func(t *testing.T) {
+		p := legacy("agy")
+		p.ContinueArgs = []string{"--continue", "-i", "{{prompt}}"}
+		if got := withBuiltinEmptyPromptArgs(p); got.EmptyPromptArgs != nil {
+			t.Fatalf("edited continue_args must not inherit, got %#v", got.EmptyPromptArgs)
+		}
+	})
+	t.Run("unknown name", func(t *testing.T) {
+		p := CLIProfile{Name: "meu-cli", Command: "meu-cli", Args: []string{"-i", "{{prompt}}"}}
+		if got := withBuiltinEmptyPromptArgs(p); got.EmptyPromptArgs != nil {
+			t.Fatalf("unknown profile must not inherit, got %#v", got.EmptyPromptArgs)
+		}
+	})
+	t.Run("declared empty_prompt_args wins", func(t *testing.T) {
+		p := legacy("agy")
+		p.EmptyPromptArgs = strSlicePtr("--model", "x")
+		if got := withBuiltinEmptyPromptArgs(p); !slices.Equal(*got.EmptyPromptArgs, []string{"--model", "x"}) {
+			t.Fatalf("declared value must win, got %#v", *got.EmptyPromptArgs)
+		}
+	})
+	t.Run("declared continue_empty_prompt_args wins", func(t *testing.T) {
+		p := legacy("agy")
+		p.ContinueEmptyPromptArgs = strSlicePtr("-c")
+		if got := withBuiltinEmptyPromptArgs(p); got.EmptyPromptArgs != nil {
+			t.Fatalf("explicit continue_empty_prompt_args must disable inheritance, got %#v", got.EmptyPromptArgs)
+		}
+	})
+}
+
+func TestLegacyProfilesWithPromptKeepOriginalArgs(t *testing.T) {
+	reg, err := ParseProfilesJSON([]byte(legacyAgentsJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const prompt = "verifica os logs"
+	if got := resolveArgs(t, reg, "agy", prompt, false); !slices.Equal(got, []string{"-i", prompt}) {
+		t.Fatalf("agy with prompt: %#v", got)
+	}
+	if got := resolveArgs(t, reg, "agy", prompt, true); !slices.Equal(got, []string{"-c", "-i", prompt}) {
+		t.Fatalf("agy continuation with prompt: %#v", got)
+	}
+	if got := resolveArgs(t, reg, "gemini", prompt, false); !slices.Equal(got, []string{"--skip-trust", "-i", prompt}) {
+		t.Fatalf("gemini with prompt: %#v", got)
+	}
+}
+
+func TestLegacyInheritanceRespectsUserCustomization(t *testing.T) {
+	t.Run("declared empty_prompt_args wins", func(t *testing.T) {
+		reg, err := ParseProfilesJSON([]byte(`{"default_agent":"agy","profiles":[{"name":"agy","command":"agy","args":["-i","{{prompt}}"],"continue_args":["-c","-i","{{prompt}}"],"empty_prompt_args":["--model","x"]}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := resolveArgs(t, reg, "agy", "", false); !slices.Equal(got, []string{"--model", "x"}) {
+			t.Fatalf("got %#v", got)
+		}
+	})
+	t.Run("edited args do not inherit", func(t *testing.T) {
+		reg, err := ParseProfilesJSON([]byte(`{"default_agent":"agy","profiles":[{"name":"agy","command":"agy","args":["--effort","high","-i","{{prompt}}"]}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := resolveArgs(t, reg, "agy", "", false); !slices.Equal(got, []string{"--effort", "high", "-i"}) {
+			t.Fatalf("only {{prompt}} tokens may be dropped, got %#v", got)
+		}
+	})
+	t.Run("unknown profile only drops prompt tokens", func(t *testing.T) {
+		reg, err := ParseProfilesJSON([]byte(`{"default_agent":"meu-cli","profiles":[{"name":"meu-cli","command":"meu-cli","args":["--ask","{{prompt}}"]}]}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := resolveArgs(t, reg, "meu-cli", "", false); !slices.Equal(got, []string{"--ask"}) {
+			t.Fatalf("got %#v", got)
+		}
+	})
+}
+
+func TestLegacyResolveDoesNotRewriteAgentsJSON(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "agents.json")
+	if err := os.WriteFile(path, []byte(legacyAgentsJSON), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reg, err := EnsureProfiles(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resolveArgs(t, reg, "agy", "", false)
+	resolveArgs(t, reg, "gemini", "", true)
+
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != legacyAgentsJSON {
+		t.Fatalf("agents.json content changed:\n%s", after)
+	}
+	st, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !st.ModTime().Equal(before.ModTime()) {
+		t.Fatalf("agents.json ModTime changed: %v -> %v", before.ModTime(), st.ModTime())
+	}
+	if p, _ := reg.Get("agy"); p.EmptyPromptArgs != nil {
+		t.Fatalf("loaded profile must stay untouched (inheritance only at Resolve), got %#v", p.EmptyPromptArgs)
+	}
+}

@@ -77,6 +77,8 @@ type Engine struct {
 	homeDir          string
 	pwdAuthoritative bool
 
+	// Selection points use a stable Y: lines the history ring already dropped plus the absolute index, so a full
+	// history discarding its oldest lines does not slide the selection onto other text. See selectionLocked.
 	selActive bool
 	selAnchor Point
 	selFocus  Point
@@ -420,7 +422,7 @@ func (e *Engine) ScrollbackLen() int {
 func (e *Engine) StartSelection(col, viewRow int) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	pt := e.viewportToAbsoluteLocked(col, viewRow)
+	pt := e.toStableLocked(e.viewportToAbsoluteLocked(col, viewRow))
 	e.selActive = true
 	e.selAnchor = pt
 	e.selFocus = pt
@@ -433,7 +435,7 @@ func (e *Engine) UpdateSelection(col, viewRow int) {
 	if !e.selActive {
 		return
 	}
-	e.selFocus = e.viewportToAbsoluteLocked(col, viewRow)
+	e.selFocus = e.toStableLocked(e.viewportToAbsoluteLocked(col, viewRow))
 }
 
 // ClearSelection cancels any active text selection.
@@ -447,17 +449,18 @@ func (e *Engine) ClearSelection() {
 func (e *Engine) HasSelection() bool {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	return e.selActive && e.selAnchor != e.selFocus
+	_, _, ok := e.selectionLocked()
+	return ok
 }
 
 // IsSelected reports whether viewport cell (col, viewRow) falls inside the active selection.
 func (e *Engine) IsSelected(col, viewRow int) bool {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	if !e.selActive || e.selAnchor == e.selFocus {
+	start, end, ok := e.selectionLocked()
+	if !ok {
 		return false
 	}
-	start, end := orderedPoints(e.selAnchor, e.selFocus)
 	abs := e.viewportToAbsoluteLocked(col, viewRow)
 	if abs.Y < start.Y || abs.Y > end.Y {
 		return false
@@ -478,10 +481,10 @@ func (e *Engine) IsSelected(col, viewRow int) bool {
 func (e *Engine) SelectedText() string {
 	e.mu.RLock()
 	defer e.mu.RUnlock()
-	if !e.selActive || e.selAnchor == e.selFocus {
+	start, end, ok := e.selectionLocked()
+	if !ok {
 		return ""
 	}
-	start, end := orderedPoints(e.selAnchor, e.selFocus)
 	sbLen := e.emu.ScrollbackLen()
 
 	var lines []string
@@ -608,6 +611,35 @@ func (e *Engine) Snapshot() ScreenSnapshot {
 		ScrollbackLen: sbLen,
 		Lines:         lines,
 	}
+}
+
+// droppedLocked is how many lines the history ring has discarded so far (also counts lines removed by ED 3).
+func (e *Engine) droppedLocked() int {
+	return e.emu.Scrollback().Pushed() - e.emu.ScrollbackLen()
+}
+
+func (e *Engine) toStableLocked(p Point) Point {
+	p.Y += e.droppedLocked()
+	return p
+}
+
+// selectionLocked returns the selection in current absolute coordinates, ordered start <= end. The start is
+// clipped to (0, 0) when its line was dropped; ok is false when there is no selection or all of it was dropped.
+func (e *Engine) selectionLocked() (start, end Point, ok bool) {
+	if !e.selActive || e.selAnchor == e.selFocus {
+		return Point{}, Point{}, false
+	}
+	start, end = orderedPoints(e.selAnchor, e.selFocus)
+	dropped := e.droppedLocked()
+	start.Y -= dropped
+	end.Y -= dropped
+	if end.Y < 0 {
+		return Point{}, Point{}, false
+	}
+	if start.Y < 0 {
+		start = Point{}
+	}
+	return start, end, true
 }
 
 func (e *Engine) viewportToAbsoluteLocked(col, viewRow int) Point {

@@ -160,3 +160,22 @@ func TestPasteInComposeBarStillGoesToTheComposition(t *testing.T) {
 		t.Fatalf("compose text %q", got)
 	}
 }
+
+func TestCtrlShiftAStillSendsCtrlAAndLeavesTheSelectionAlone(t *testing.T) {
+	sess, out := agentCapturing(t, false, 1)
+	eng := foreground(sess).Engine
+	fillLines(eng, 60)
+	eng.StartSelection(0, 2)
+	eng.UpdateSelection(10, 3)
+	before := eng.SelectedText()
+	h := newInputHarness(t, sess, 800, 500)
+	h.focus()
+	h.r.Queue(key.Event{Name: "A", Modifiers: key.ModCtrl | key.ModShift, State: key.Press})
+	h.frame()
+	if got := readCaptured(t, out, 1); got != "\x01" {
+		t.Fatalf("the program must receive 0x01, got %q", got)
+	}
+	if after := eng.SelectedText(); after != before {
+		t.Fatalf("Ctrl+Shift+A must not create or change a selection: %q -> %q", before, after)
+	}
+}

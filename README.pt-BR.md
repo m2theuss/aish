@@ -183,7 +183,7 @@ O `aish` guarda seus arquivos no diretório de configuração do usuário, em `a
 | :--- | :--- |
 | `servers.json` | Metadados dos servidores e referências opacas de credenciais. Sem segredos. |
 | `known_hosts` | Host keys aceitas com TOFU. |
-| `agents.json` | Perfis de agente: `command`, `args`, `continue_args`, `empty_prompt_args`, `env`, `mcp_mode`, `image_paste`, `sandbox`, `extra_paths` e um perfil `fallback`. Editável. |
+| `agents.json` | Perfis de agente: `command`, `args`, `continue_args`, `empty_prompt_args`, `env`, `mcp_mode`, `image_paste`, `sandbox`, `extra_paths` e um perfil `fallback`. Editável. Um perfil cujos `args` usam um flag de prompt (`-i`, `--prompt`) deve declarar `empty_prompt_args`; sem isso, `@<agente>` sem texto deixa o flag solto. Perfis embutidos de um arquivo antigo que não tenham o campo herdam o padrão enquanto `args` e `continue_args` não forem alterados. |
 | `settings.json` | Só preferências: idioma e zoom. |
 
 ## Arquitetura

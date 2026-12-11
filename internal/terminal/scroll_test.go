@@ -127,3 +127,89 @@ func TestReadingPositionClampsAtOldestLineWhenItIsDropped(t *testing.T) {
 		t.Fatalf("a dropped line leaves the view on the oldest kept one: offset %d history %d", e.ScrollOffset(), e.ScrollbackLen())
 	}
 }
+
+func TestSelectionStaysOnTextWhenFullHistoryDropsLines(t *testing.T) {
+	e := NewEngine(80, 24, 100)
+	writeLines(e, 0, 300)
+	e.ScrollLines(50)
+	e.StartSelection(0, 5)
+	e.UpdateSelection(79, 7)
+	before := e.SelectedText()
+	if strings.Count(before, "\n") != 2 {
+		t.Fatalf("expected a three line selection, got %q", before)
+	}
+	writeLines(e, 300, 350) // 50 lines pushed: the ring is full and drops the 50 oldest
+	if after := e.SelectedText(); after != before {
+		t.Fatalf("selection slid with the full history: %q -> %q", before, after)
+	}
+	if !e.HasSelection() {
+		t.Fatal("selection must still be active")
+	}
+}
+
+func TestSelectionDroppedEntirelyIsCleared(t *testing.T) {
+	e := NewEngine(80, 24, 100)
+	writeLines(e, 0, 300)
+	e.ScrollLines(10000)
+	e.StartSelection(0, 2)
+	e.UpdateSelection(79, 4)
+	if e.SelectedText() == "" {
+		t.Fatal("selection must exist before new output")
+	}
+	writeLines(e, 300, 500) // far more than the 100 kept lines
+	if e.HasSelection() || e.SelectedText() != "" {
+		t.Fatalf("a selection whose lines were all dropped must go away, got %q", e.SelectedText())
+	}
+}
+
+func TestSelectionPartiallyDroppedStartsAtOldestKeptLine(t *testing.T) {
+	e := NewEngine(80, 24, 100)
+	writeLines(e, 0, 300)
+	e.ScrollLines(10000)
+	e.StartSelection(0, 0)
+	e.UpdateSelection(79, 10)
+	writeLines(e, 300, 305) // five oldest lines drop
+	got := e.SelectedText()
+	if !e.HasSelection() || got == "" {
+		t.Fatal("part of the selection remains, it must stay active")
+	}
+	lines := strings.Split(got, "\n")
+	if len(lines) != 6 {
+		t.Fatalf("expected the 6 surviving lines, got %d: %q", len(lines), got)
+	}
+	e.ScrollLines(10000)
+	if first := topVisible(e); lines[0] != first {
+		t.Fatalf("selection must start at the oldest kept line %q, starts at %q", first, lines[0])
+	}
+}
+
+func TestClearHistoryRemovesSelectionInsideIt(t *testing.T) {
+	e := NewEngine(80, 24, 100)
+	writeLines(e, 0, 200)
+	e.ScrollLines(30)
+	e.StartSelection(0, 2)
+	e.UpdateSelection(79, 4)
+	if e.SelectedText() == "" {
+		t.Fatal("selection must exist before clearing")
+	}
+	_, _ = e.Write([]byte("\x1b[3J"))
+	if e.HasSelection() || e.SelectedText() != "" {
+		t.Fatalf("clearing the history must undo a selection that was in it, got %q", e.SelectedText())
+	}
+}
+
+func TestSelectionExtendsAcrossScrolledHistory(t *testing.T) {
+	e := NewEngine(80, 24, 0)
+	writeLines(e, 0, 400)
+	e.StartSelection(0, 23)
+	e.ScrollLines(100)
+	e.UpdateSelection(0, 0)
+	got := e.SelectedText()
+	lines := strings.Split(got, "\n")
+	if len(lines) <= 24 {
+		t.Fatalf("selection must be longer than the screen, got %d lines", len(lines))
+	}
+	if want := topVisible(e); lines[0] != want {
+		t.Fatalf("selection must start at the top of the scrolled view %q, got %q", want, lines[0])
+	}
+}

@@ -183,7 +183,7 @@ Tests run with `go vet ./...` and `go test -count=1 ./...`.
 | :--- | :--- |
 | `servers.json` | Server metadata and opaque credential references. No secrets. |
 | `known_hosts` | Host keys accepted with TOFU. |
-| `agents.json` | Agent profiles: `command`, `args`, `continue_args`, `empty_prompt_args`, `env`, `mcp_mode`, `image_paste`, `sandbox`, `extra_paths` and a `fallback` profile. Editable. |
+| `agents.json` | Agent profiles: `command`, `args`, `continue_args`, `empty_prompt_args`, `env`, `mcp_mode`, `image_paste`, `sandbox`, `extra_paths` and a `fallback` profile. Editable. A profile whose `args` use a prompt flag (`-i`, `--prompt`) must declare `empty_prompt_args`, otherwise `@<agent>` without text leaves the flag dangling. Built-in profiles from an older file that lack the field inherit the default as long as their `args` and `continue_args` are unchanged. |
 | `settings.json` | Preferences only: language and zoom. |
 
 ## Architecture

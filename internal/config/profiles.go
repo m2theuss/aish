@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -721,6 +722,7 @@ func (r *ProfileRegistry) Resolve(agentName string, params InvocationParams) (Re
 	if err != nil {
 		return ResolvedInvocation{}, err
 	}
+	profile = withBuiltinEmptyPromptArgs(profile)
 
 	if params.MCPConfigPath == "" && params.WorkspaceDir != "" {
 		if rel := profile.EffectiveConfigPath(); rel != "" {
@@ -825,6 +827,27 @@ func resolvedWritableDirs(p CLIProfile) []string {
 		}
 	}
 	return nil
+}
+
+// withBuiltinEmptyPromptArgs completes a legacy agents.json profile in memory. When the profile has the name of a
+// built-in preset, declares neither empty_prompt_args nor continue_empty_prompt_args, and still uses the preset's
+// args and continue_args, it inherits the preset's empty_prompt_args. Otherwise the profile is returned unchanged.
+// Files written before empty_prompt_args existed would otherwise keep a dangling prompt flag (such as "-i") when
+// an agent is launched without a prompt. The profile is never persisted with the inherited value.
+func withBuiltinEmptyPromptArgs(p CLIProfile) CLIProfile {
+	if p.EmptyPromptArgs != nil || p.ContinueEmptyPromptArgs != nil {
+		return p
+	}
+	for _, d := range DefaultProfileRegistry().Profiles {
+		if d.Name != p.Name {
+			continue
+		}
+		if d.EmptyPromptArgs != nil && slices.Equal(p.Args, d.Args) && slices.Equal(p.ContinueArgs, d.ContinueArgs) {
+			p.EmptyPromptArgs = cloneStrSlicePtr(d.EmptyPromptArgs)
+		}
+		break
+	}
+	return p
 }
 
 // ParseProfilesJSON decodes and validates a ProfileRegistry from JSON bytes.
