@@ -100,6 +100,9 @@ func (a *App) zoomMenuState(gtx layout.Context) {
 	m := &a.zoomMenu
 	if m.levelBtn.Clicked(gtx) {
 		m.open = !m.open
+		if m.open {
+			a.closeWheelMenu() // one popup at a time, so the backdrops never stack
+		}
 	}
 	if !m.open {
 		return

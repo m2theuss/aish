@@ -61,16 +61,26 @@ func TestAutoScrollLinesIsFrameRateIndependent(t *testing.T) {
 	}
 }
 
-func TestHistoryWheelMovesOneLinePerEventWhateverTheDelta(t *testing.T) {
-	for _, dy := range []float32{-1, -10, -120, -500} {
-		if got := historyWheelLines(dy); got != 1 {
-			t.Errorf("historyWheelLines(%v) = %d, want 1", dy, got)
+func TestHistoryWheelMovesTheConfiguredLinesPerEventWhateverTheDelta(t *testing.T) {
+	t.Cleanup(ResetWheelStep)
+	for _, step := range []int{1, 7} {
+		SetWheelStep(step)
+		for _, dy := range []float32{-1, -10, -120, -500} {
+			if got := historyWheelLines(dy); got != step {
+				t.Errorf("step %d: historyWheelLines(%v) = %d, want %d", step, dy, got, step)
+			}
+			if got := historyWheelLines(-dy); got != -step {
+				t.Errorf("step %d: historyWheelLines(%v) = %d, want %d", step, -dy, got, -step)
+			}
+			if got := wheelDirection(dy); got != 1 {
+				t.Errorf("wheelDirection(%v) = %d, want 1", dy, got)
+			}
+			if got := wheelDirection(-dy); got != -1 {
+				t.Errorf("wheelDirection(%v) = %d, want -1", -dy, got)
+			}
 		}
-		if got := historyWheelLines(-dy); got != -1 {
-			t.Errorf("historyWheelLines(%v) = %d, want -1", -dy, got)
+		if historyWheelLines(0) != 0 || wheelDirection(0) != 0 {
+			t.Error("no delta, no scroll")
 		}
-	}
-	if historyWheelLines(0) != 0 {
-		t.Error("no delta, no scroll")
 	}
 }

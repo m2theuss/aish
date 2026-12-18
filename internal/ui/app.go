@@ -84,6 +84,8 @@ type App struct {
 	zoomTag     bool
 	zoomMenu    zoomMenuUI
 	zoomSave    zoomPersist
+	wheelMenu   wheelMenuUI
+	wheelSave   wheelPersist
 	about       aboutDialog
 	aboutBtn    widget.Clickable
 	tofuModal   TOFUModal
@@ -107,6 +109,7 @@ func NewApp(paths config.AppPaths, catalog *config.CatalogStore, profiles *confi
 		serverModal: newServerModal(),
 	}
 	a.restoreZoom()
+	a.restoreWheelStep()
 	a.filterEd.SingleLine = true
 	a.serverList.Axis = layout.Vertical
 	return a
@@ -178,7 +181,9 @@ func (a *App) Layout(gtx layout.Context) layout.Dimensions {
 	// One zoom for the whole interface, driven by Ctrl plus, Ctrl minus, Ctrl 0 and Ctrl plus scroll.
 	a.handleZoomInput(gtx)
 	a.trackZoom()
+	a.trackWheelStep()
 	a.zoomMenuState(gtx)
+	a.wheelMenuState(gtx)
 	gtx.Metric = zoomMetric(gtx.Metric)
 
 	var activeTOFU *PendingTOFU
@@ -208,6 +213,7 @@ func (a *App) Layout(gtx layout.Context) layout.Dimensions {
 	)
 
 	a.layoutZoomMenu(gtx, gtx.Dp(unit.Dp(36)))
+	a.layoutWheelMenu(gtx, gtx.Dp(unit.Dp(36)))
 
 	// Foreground modals (TOFU prompt or Add/Edit Server)
 	if a.about.Visible {
@@ -304,7 +310,7 @@ func (a *App) layoutTopTabBar(gtx layout.Context) layout.Dimensions {
 		}))
 	}
 
-	// Right side: zoom level, About and language selector.
+	// Right side: zoom level, lines per wheel event, About and language selector.
 	children = append(children, layout.Flexed(1, func(gtx layout.Context) layout.Dimensions {
 		return layout.Dimensions{Size: image.Pt(gtx.Constraints.Max.X, barH-1)}
 	}))
@@ -319,9 +325,21 @@ func (a *App) layoutTopTabBar(gtx layout.Context) layout.Dimensions {
 		i18n.Set(next)
 		_ = i18n.SavePreference(a.paths.Dir, next)
 	}
-	children = append(children,
+	children = append(children, layout.Rigid(a.layoutBarRight))
+
+	layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(barGtx, children...)
+	return layout.Dimensions{Size: image.Pt(barW, barH)}
+}
+
+// layoutBarRight draws the controls at the right end of the top bar: zoom level, lines per wheel event, About and
+// the language selector.
+func (a *App) layoutBarRight(gtx layout.Context) layout.Dimensions {
+	return layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(gtx,
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return a.layoutZoomLevelButton(gtx)
+		}),
+		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
+			return a.layoutWheelStepButton(gtx)
 		}),
 		layout.Rigid(func(gtx layout.Context) layout.Dimensions {
 			return layout.Inset{Right: unit.Dp(8), Top: unit.Dp(5), Bottom: unit.Dp(5)}.Layout(gtx, func(gtx layout.Context) layout.Dimensions {
@@ -334,9 +352,6 @@ func (a *App) layoutTopTabBar(gtx layout.Context) layout.Dimensions {
 			})
 		}),
 	)
-
-	layout.Flex{Axis: layout.Horizontal, Alignment: layout.Middle}.Layout(barGtx, children...)
-	return layout.Dimensions{Size: image.Pt(barW, barH)}
 }
 
 func (a *App) layoutSidebar(gtx layout.Context) layout.Dimensions {

@@ -5,6 +5,7 @@ package ui
 import (
 	"fmt"
 	"image"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -196,6 +197,41 @@ func TestWheelLinesIsProportionalAndBounded(t *testing.T) {
 	}
 }
 
+func TestWheelStepSetsTheLinesPerEventInTheShell(t *testing.T) {
+	t.Cleanup(ResetWheelStep)
+	_, sess := connectedTab(t)
+	fillLines(sess.Engine, 400)
+	h := newInputHarness(t, sess, 800, 500)
+	h.frame()
+	h.frame()
+	SetWheelStep(5)
+	for i := 0; i < 3; i++ {
+		h.wheel(-10, 0)
+	}
+	if got := sess.Engine.ScrollOffset(); got != 15 {
+		t.Fatalf("3 events at 5 lines: offset %d, want 15", got)
+	}
+	h.wheel(120, 0) // a big delta is still one event
+	if got := sess.Engine.ScrollOffset(); got != 10 {
+		t.Fatalf("one event down: offset %d, want 10", got)
+	}
+}
+
+func TestWheelStepAppliesToAgentNormalScreenNotToTheShell(t *testing.T) {
+	t.Cleanup(ResetWheelStep)
+	sess, h := agentWheelHarness(t, fmt.Sprintf(printLoop, 300)+"; sleep 60")
+	eng := foreground(sess).Engine
+	waitFor(t, "agent history", 8*time.Second, func() bool { return eng.ScrollbackLen() > 100 })
+	SetWheelStep(4)
+	h.wheel(-10, 0)
+	if got := eng.ScrollOffset(); got != 4 {
+		t.Fatalf("agent history offset %d, want 4", got)
+	}
+	if got := sess.Engine.ScrollOffset(); got != 0 {
+		t.Fatalf("shell history must stay put, offset %d", got)
+	}
+}
+
 func TestCtrlWheelZoomsWithoutMovingHistory(t *testing.T) {
 	defer ResetZoom()
 	ResetZoom()
@@ -324,6 +360,43 @@ func TestAltScreenAgentWithoutMouseGetsArrowKeys(t *testing.T) {
 	if got := readCaptured(t, out, len(want)); got != want {
 		t.Fatalf("agent received %q, want %q", got, want)
 	}
+}
+
+// onlyOneReport sends one wheel event with the step at 10 to an agent capturing input and checks that exactly
+// len(want) bytes arrive: the captured file is allowed to hold twice that, so a second report would show.
+func onlyOneReport(t *testing.T, script, want string, ready func(sess *TabSession) bool) {
+	t.Helper()
+	t.Cleanup(ResetWheelStep)
+	out := t.TempDir() + "/in.bin"
+	sess, h := agentWheelHarness(t, fmt.Sprintf(script, 2*len(want), out))
+	waitFor(t, "alt screen", 5*time.Second, func() bool { return ready(sess) })
+	time.Sleep(300 * time.Millisecond)
+	SetWheelStep(10)
+	h.wheel(-10, 0)
+	if got := readCaptured(t, out, len(want)); got != want {
+		t.Fatalf("agent received %q, want %q", got, want)
+	}
+	time.Sleep(400 * time.Millisecond)
+	b, _ := os.ReadFile(out)
+	if string(b) != want {
+		t.Fatalf("agent received %q, want exactly one event %q", b, want)
+	}
+	if got := sess.Engine.ScrollOffset(); got != 0 {
+		t.Fatalf("shell history moved: %d", got)
+	}
+}
+
+func TestAltScreenAgentGetsOneMouseReportPerEventAtStepTen(t *testing.T) {
+	onlyOneReport(t, `printf '\033[?1049h\033[?1002h\033[?1006h'; stty raw -echo; dd bs=1 count=%d of=%s 2>/dev/null; sleep 30`, "\x1b[<64;",
+		func(sess *TabSession) bool {
+			tr, sg := foreground(sess).Engine.MouseReporting()
+			return foreground(sess).Engine.IsAltScreen() && tr && sg
+		})
+}
+
+func TestAltScreenAgentGetsOneArrowPerEventAtStepTen(t *testing.T) {
+	onlyOneReport(t, `printf '\033[?1049h'; stty raw -echo; dd bs=1 count=%d of=%s 2>/dev/null; sleep 30`, "\x1b[A",
+		func(sess *TabSession) bool { return foreground(sess).Engine.IsAltScreen() })
 }
 
 func TestShellWheelBehaviorIsUnchangedByAgentSupport(t *testing.T) {

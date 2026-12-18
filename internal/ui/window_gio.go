@@ -60,6 +60,7 @@ func (a *App) Run(autoExitAfter time.Duration) error {
 			handleViewEvent(e)
 		case app.DestroyEvent:
 			a.FlushZoom()
+			a.FlushWheelStep()
 			a.CloseAllTabs()
 			return e.Err
 		case app.FrameEvent:

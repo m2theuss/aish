@@ -297,7 +297,7 @@ func (tv *TerminalView) handlePointer(gtx layout.Context, tab *TabSession, e poi
 		if n := wheelLines(e.Scroll.Y); n != 0 {
 			// A full screen agent (alternate screen) has no history of its own to show: the wheel goes to it as
 			// mouse reports, or as arrow keys when it did not ask for the mouse. The shell is never affected.
-			if !tab.WheelToAgent(historyWheelLines(e.Scroll.Y), col, row) {
+			if !tab.WheelToAgent(wheelDirection(e.Scroll.Y), col, row) {
 				tab.ViewEngine().ScrollLines(historyWheelLines(e.Scroll.Y))
 				if tv.dragging {
 					// The text under the pointer changed: extend the selection without waiting for a move.
@@ -729,10 +729,10 @@ func (tv *TerminalView) drawComposeBar(gtx layout.Context, fonts Fonts, bar imag
 	off.Pop()
 }
 
-// historyWheelLines is the history scroll for one wheel event: always one line, in the direction of the wheel
-// (positive scrolls up), whatever the size of the delta the system reports. It also sets how many wheel reports
-// (or arrow keys) a full screen agent such as Claude Code receives. The horizontal scroll keeps using wheelLines.
-func historyWheelLines(dy float32) int {
+// wheelDirection is the direction of one wheel event, whatever the size of the delta the system reports: 1 scrolls
+// up, -1 scrolls down and 0 is no scroll. A full screen agent such as Claude Code receives one report (or arrow
+// key) in this direction per event.
+func wheelDirection(dy float32) int {
 	switch {
 	case dy < 0:
 		return 1
@@ -741,6 +741,10 @@ func historyWheelLines(dy float32) int {
 	}
 	return 0
 }
+
+// historyWheelLines is the history scroll for one wheel event: the configured lines per wheel event (see
+// WheelStep), in the direction of the wheel (positive scrolls up). The horizontal scroll keeps using wheelLines.
+func historyWheelLines(dy float32) int { return wheelDirection(dy) * WheelStep() }
 
 // wheelLines converts a wheel delta (negative is up, in Gio scroll units: about 10 per notch on X11) into history
 // lines: positive scrolls up. A notch moves 1 line, small touchpad deltas move at least one line and a single
